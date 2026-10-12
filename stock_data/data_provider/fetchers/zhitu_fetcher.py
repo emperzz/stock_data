@@ -1114,7 +1114,9 @@ class ZhituFetcher(BaseFetcher):
         price = safe_float(row.get("p"))
         volume = safe_int(row.get("v"))
         ts = safe_int(row.get("ts"))
-        if not isinstance(t, str) or not t or price is None or volume is None or price <= 0:
+        if not isinstance(t, str) or not t or price is None or volume is None:
+            return None
+        if price <= 0 or volume < 0:  # 占位/畸形值拒收（评审 P2-7 同防御姿态）
             return None
         side = self._TICK_SIDE_BY_TS.get(ts) if ts is not None else None
         if side is None:

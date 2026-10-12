@@ -121,6 +121,13 @@ class TestOkStates:
         assert r.status_code == 200
         assert r.json()["date"] == TODAY  # today 是交易日 → 解析为今天（当天 leg）
 
+    def test_compact_yyyymmdd_date_accepted(self, client, wired):
+        """_fin_query_date 接受 YYYYMMDD 并回发 ISO；响应 date 恒 YYYY-MM-DD。"""
+        get_ticks_cache().clear()
+        r = client.get(_url(date="20261009"))
+        assert r.status_code == 200
+        assert r.json()["date"] == HIST
+
 
 class TestGateStates:
     def test_before_archive(self, client, wired):

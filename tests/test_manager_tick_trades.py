@@ -40,10 +40,15 @@ class TestManagerTickRouting:
         assert rows == [{"time": "09:30:00"}]
 
     def test_empty_legitimate_day_is_success(self):
-        """[] 是停牌真事实：走 ([], "") 成功路径，不抛错、不置 failure。"""
+        """[] 是停牌真事实：走 ([], "") 成功路径，不抛错、不置 failure。
+
+        source == "" 的断言是 persistence 回退署名（tick_daily
+        _TICK_FETCHER_NAME）所依赖的另一半契约，必须钉住。
+        """
         m = _manager(_TickFetcher(rows=[]))
         rows, source = m.get_tick_trades("600000", "2026-10-09")
         assert rows == []
+        assert source == ""
 
     def test_fetcher_failure_raises_datafetcherror(self):
         m = _manager(_TickFetcher(raises=DataFetchError("upstream down")))

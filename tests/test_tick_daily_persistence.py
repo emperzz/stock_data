@@ -239,6 +239,74 @@ class TestDefaultDateResolution:
             tick_daily.get_ticks("600000", None, stub)
 
 
+class TestCalendarStaleCoverage:
+    """评审 P1：非空但陈旧的日历不得伪报 non_trading_day。
+
+    日历是"覆盖至 latest 的完整交易日清单"：latest 之内查无此日 = 真事实
+    （非交易日）；查询日落在覆盖之外 = unknown → 暖化 → 仍不覆盖则 503。
+    """
+
+    def test_stale_but_nonempty_calendar_warms_and_proceeds(self, tmp_db, pinned_today):
+        trade_calendar.update_cached_calendar(["2026-10-01"])  # latest < HIST
+        stub = _StubManager(cal_rows=_CAL_DAYS)
+        res = tick_daily.get_ticks("600000", HIST, stub)
+        assert res.status == "ok"
+        assert stub.cal_calls == 1 and len(stub.tick_calls) == 1
+
+    def test_stale_calendar_warm_fail_raises_not_fake_gate(self, tmp_db, pinned_today):
+        trade_calendar.update_cached_calendar(["2026-10-01"])
+        stub = _StubManager(cal_raises=True)
+        with pytest.raises(DataFetchError, match="calendar"):
+            tick_daily.get_ticks("600000", HIST, stub)
+        assert stub.tick_calls == []
+
+    def test_default_date_with_stale_calendar_resolves_after_warm(self, tmp_db, pinned_today):
+        # 缺省解析必须覆盖到今天，否则会解析出过期日
+        trade_calendar.update_cached_calendar(["2026-10-01"])
+        stub = _StubManager(cal_rows=_CAL_DAYS)
+        res = tick_daily.get_ticks("600000", None, stub)
+        assert res.date == TODAY and stub.cal_calls == 1
+
+    def test_within_coverage_absent_day_stays_fact_no_warm(self, tmp_db, pinned_today, seeded_cal):
+        """日历 latest=TODAY 覆盖 SAT：查无 → non_trading_day 真事实，不暖化。"""
+        stub = _StubManager()
+        res = tick_daily.get_ticks("600000", SAT, stub)
+        assert res.status == "non_trading_day"
+        assert stub.cal_calls == 0
+
+
+class TestArchiveBoundaryRow9Matrix:
+    def test_first_archive_day_without_upstream_data_raises_503_not_gate(
+        self, tmp_db, pinned_today, seeded_cal
+    ):
+        """spec §9：date == 2026-08-13 严格不落在 ①（< 判定），上游缺数据
+        如实走 DataFetchError→503，不降级 before_archive。"""
+        trade_calendar.update_cached_calendar(_CAL_DAYS + ["2026-08-13"])
+        stub = _StubManager(raises=True)
+        with pytest.raises(DataFetchError):
+            tick_daily.get_ticks("600000", "2026-08-13", stub)
+
+
+class TestBlobSchemaSelfHealing:
+    def test_old_row_shape_treated_as_miss(self, tmp_db, pinned_today, seeded_cal):
+        """P2-3：blob 结构合法但行内键漂移（未来 fetcher 形制变更）→ 按 miss
+        自愈，绝不让 TickTrade(**t) 在路由层炸成永久 500 毒行。"""
+        stub = _StubManager()
+        tick_daily.get_ticks("600000", HIST, stub)
+        conn = get_connection()
+        legacy = [{"t": "09:30:00", "p": 9.9, "v": 100, "ts": 1}]  # 旧上游键形制
+        with conn:
+            conn.execute(
+                "UPDATE tick_daily SET payload=?, row_count=? "
+                "WHERE stock_code=? AND trade_date=?",
+                (zlib.compress(json.dumps(legacy).encode("utf-8")), 1, "600000", HIST),
+            )
+        res = tick_daily.get_ticks("600000", HIST, stub)
+        assert res.source == "ZhituFetcher"  # 重取覆盖
+        assert res.ticks == _SAMPLE_TICKS
+        assert len(stub.tick_calls) == 2
+
+
 class TestRegistration:
     def test_reset_all_recreates_tick_daily(self, tmp_db, pinned_today, seeded_cal):
         """P1-4 回归：reset_all DROP 后 tick_daily 必须被重建（双处注册合同）。"""

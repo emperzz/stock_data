@@ -1057,7 +1057,7 @@ The `/quote` endpoint now returns enhanced valuation fields:
 GET /api/v1/stocks/{code}/ticks[?date=YYYY-MM-DD]
 ```
 
-`date` 缺省 = ≤today 的最近交易日。历史交易日返回即本地快照化保存，同日重复请求不再回源。
+`date` 接受 `YYYY-MM-DD` 或 `YYYYMMDD`（响应 `date` 恒 `YYYY-MM-DD`）；缺省 = ≤today 的最近交易日。历史交易日返回即本地快照化保存，同日重复请求不再回源。
 
 **Response (`data_status: "ok"`):**
 ```json

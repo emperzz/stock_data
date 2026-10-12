@@ -117,9 +117,10 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
             ``get_trade_calendar`` legs.
 
     Raises:
-        DataFetchError: upstream fetch failure, or the trade calendar
-            being empty AND unwarmable (the calendar gate refuses to
-            fake ``non_trading_day`` — D8).
+        DataFetchError: upstream fetch failure, or the trade calendar not
+            covering the queried date even after one warm-up (the calendar
+            gate refuses to fake ``non_trading_day`` from either an empty
+            or a stale calendar — D8 + review P1).
     """
     init_schema()
     from .trade_calendar import get_latest_trade_date_on_or_before, is_trade_date
@@ -128,18 +129,19 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
     today = date.today().strftime("%Y-%m-%d")
 
     if trade_date is None:
-        _ensure_calendar(manager)
+        # 缺省解析要求日历覆盖到今天，否则会解析出过期日
+        _ensure_calendar(manager, today)
         resolved = get_latest_trade_date_on_or_before(today)
         if resolved is None:  # defensive; _ensure_calendar already raised
             raise DataFetchError("trade calendar unavailable — cannot resolve default date")
         trade_date = resolved
 
-    # ① 归档起点闸门：纯字符串比较，排在日历之前（空日历也正确）。
+    # ① 归档起点闸门：纯字符串比较，排在日历之前（空/陈旧日历也正确）。
     if trade_date < TICK_ARCHIVE_START:
         return TickResult(status="before_archive", date=trade_date)
 
-    # ② 交易日闸门（需要热日历）。
-    _ensure_calendar(manager)
+    # ② 交易日闸门（日历须覆盖查询日）。
+    _ensure_calendar(manager, trade_date)
     if not is_trade_date(trade_date):
         return TickResult(status="non_trading_day", date=trade_date)
 
@@ -171,31 +173,42 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
     )
 
 
-def _ensure_calendar(manager) -> None:
-    """Warm the trade calendar once if empty; refuse to proceed blind.
+def _ensure_calendar(manager, need_date: str) -> None:
+    """Require the cached calendar to COVER ``need_date``; warm once if not.
 
-    ``is_trade_date`` answers False on an empty table — treating THAT as
-    "non_trading_day" would publish "unknown" as a fact (the
-    board-overlap lesson, spec D8). Warm up via
-    ``manager.get_trade_calendar()`` (which persists on success); if the
-    table is still empty, raise so the caller gets an honest 503 naming
-    the calendar, not a fake gate status.
+    The calendar is a complete list of trade dates up to its latest row, so
+    an absent day WITHIN coverage is a real non-trading fact — but an absent
+    day beyond coverage (empty table, or a stale table from a long-running
+    process past ``TRADE_CALENDAR_END_YEAR`` / an old backup restore) is
+    UNKNOWN. Answering ``non_trading_day`` for the latter would publish
+    "unknown" as a fact — the very thing spec D8 forbids, in its non-empty
+    variant (review P1; staleness precedent: routes/calendar.py L58-60).
+
+    Warm via ``manager.get_trade_calendar()`` (persists on success); if the
+    table still doesn't cover ``need_date``, raise so the caller gets an
+    honest 503 naming the calendar instead of a fake gate status.
     """
-    from .trade_calendar import get_cached_calendar
+    from .trade_calendar import get_latest_cached_trade_date
 
-    dates, _origin = get_cached_calendar()
-    if dates:
+    latest = get_latest_cached_trade_date()
+    if latest is not None and latest >= need_date:
         return
     try:
         manager.get_trade_calendar()
     except Exception as e:
         logger.warning(f"[TickDaily] trade calendar warm-up failed (non-fatal here): {e}")
-    dates, _origin = get_cached_calendar()
-    if not dates:
+    latest = get_latest_cached_trade_date()
+    if latest is None or latest < need_date:
         raise DataFetchError(
-            "trade calendar unavailable — cannot determine trading days; "
-            "retry later or hit /api/v1/calendar to force a refresh"
+            f"trade calendar does not cover {need_date} (cached latest: {latest}) — "
+            "cannot determine trading days; retry later or hit /api/v1/calendar to force a refresh"
         )
+
+
+# Row shape persisted by _write; a blob that decodes cleanly but whose rows
+# drifted (future fetcher-form change) is treated as a miss rather than
+# blowing up TickTrade(**t) in the route forever (review P2-3).
+_TICK_ROW_KEYS = frozenset({"time", "price", "volume", "side"})
 
 
 def _read(stock_code: str, trade_date: str) -> list[dict] | None:
@@ -218,6 +231,11 @@ def _read(stock_code: str, trade_date: str) -> list[dict] | None:
     if not isinstance(rows, list) or len(rows) != row["row_count"]:
         logger.warning(
             f"[TickDaily] payload/row_count mismatch for {stock_code} {trade_date}, treating as miss"
+        )
+        return None
+    if not all(isinstance(r, dict) and r.keys() >= _TICK_ROW_KEYS for r in rows):
+        logger.warning(
+            f"[TickDaily] payload row-shape drift for {stock_code} {trade_date}, treating as miss"
         )
         return None
     return rows
