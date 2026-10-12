@@ -1130,6 +1130,43 @@ class MarginTradingResponse(BaseModel):
     )
 
 
+class TickTrade(BaseModel):
+    """一笔（3 秒快照聚合）逐笔成交（spec 2026-10-12）。"""
+
+    time: str = Field(description="HH:MM:SS；全日升序；存在 15:00 后行（盘后固定价格交易）")
+    price: float = Field(description="成交价（元）")
+    volume: int = Field(description="成交量（股），与 KLineData.volume_unit=share 同口径")
+    side: str = Field(description="成交方向: buy / sell / neutral（快照级外内盘归责，非委托级）")
+
+
+class TickTradesResponse(BaseModel):
+    """个股某交易日全日逐笔成交。
+
+    三态语义不可混（spec §4.2）：``ok``+空 ticks 是停牌真事实；
+    ``non_trading_day`` 是该日未开盘；``before_archive`` 是上游没存
+    （unknown），绝非零成交。
+    """
+
+    stock_code: str = Field(description="裸 6 位代码")
+    name: str | None = Field(default=None, description="股票名；stock_list 查不到时 null")
+    date: str = Field(description="实际归属交易日 YYYY-MM-DD（缺省参数时为解析结果）")
+    data_status: str = Field(description="ok | non_trading_day | before_archive")
+    data_available_from: str | None = Field(
+        default=None,
+        description="仅 before_archive 时为上游归档起点 '2026-08-13'，否则 null",
+    )
+    finalized: bool | None = Field(
+        default=None,
+        description="ok 时: 历史日 true / 当天 leg false；闸门态 null",
+    )
+    volume_unit: str = Field(default="share")
+    ticks: list[TickTrade] = Field(default_factory=list)
+    source: str | None = Field(
+        default=None,
+        description="'zhitu'（实时拉取，含空日）/ 'persistence'（历史 DB 命中）/ null（闸门态）",
+    )
+
+
 class BlockTradeRecord(BaseModel):
     """大宗交易记录"""
 

@@ -228,6 +228,8 @@ class TestDefaultDateResolution:
         res = tick_daily.get_ticks("600000", None, stub)
         assert res.status == "ok"
         assert stub.tick_calls == [("600000", HIST)]
+        # 解析后的日期必须回传（响应契约要求回显解析结果）
+        assert res.date == HIST
 
     def test_none_with_unwarmable_calendar_raises(self, tmp_db, pinned_today):
         stub = _StubManager(cal_raises=True)

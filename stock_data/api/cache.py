@@ -40,6 +40,9 @@ _stock_list_quote_slow: TTLCache = TTLCache(maxsize=8, ttl=86400 * 7)
 # TTL constants for uncached APIs
 _TTL_DRAGON_TIGER = int(os.getenv("CACHE_TTL_DRAGON_TIGER", "300"))
 _TTL_MARGIN = int(os.getenv("CACHE_TTL_MARGIN", "300"))
+# 逐笔成交 today-leg TTL. Upstream zbjy 当天端点盘中约 60 分钟更新一批，
+# 600s 足够新；历史 leg 的正确缓存是 SQLite tick_daily（spec §6）。
+_TTL_STOCK_TICKS = int(os.getenv("CACHE_TTL_STOCK_TICKS", "600"))
 _TTL_BLOCK_TRADE = int(os.getenv("CACHE_TTL_BLOCK_TRADE", "300"))
 _TTL_HOLDER_NUM = int(os.getenv("CACHE_TTL_HOLDER_NUM", "300"))
 _TTL_DIVIDEND = int(os.getenv("CACHE_TTL_DIVIDEND", "300"))
@@ -63,6 +66,11 @@ _TTL_STOCK_FINANCIAL = int(os.getenv("CACHE_TTL_STOCK_FINANCIAL", "86400"))  # �
 # Cache instances
 _dragontiger_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DRAGON_TIGER)
 _margin_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_MARGIN)
+# 逐笔成交 (spec 2026-10-12). maxsize=64 is an OBJECT-cost cap (one slot is a
+# live Python list of ~4400 dicts ≈ 1MB, not the 350KB serialized size) —
+# only the today leg really needs the TTL (upstream refreshes ~60min; the
+# history leg's real cache is SQLite), so a few hot codes fill a few slots.
+_ticks_cache: TTLCache = TTLCache(maxsize=64, ttl=_TTL_STOCK_TICKS)
 _block_trade_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_BLOCK_TRADE)
 _holder_num_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HOLDER_NUM)
 _dividend_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DIVIDEND)
@@ -166,6 +174,10 @@ def get_holder_num_cache() -> TTLCache:
 
 def get_dividend_cache() -> TTLCache:
     return _dividend_cache
+
+
+def get_ticks_cache() -> TTLCache:
+    return _ticks_cache
 
 
 def get_financial_snapshot_cache() -> TTLCache:
@@ -343,6 +355,16 @@ def make_holder_num_cache_key(stock_code: str, page_size: int) -> str:
 
 def make_dividend_cache_key(stock_code: str, page_size: int) -> str:
     return f"div:{stock_code}:{page_size}"
+
+
+def make_ticks_cache_key(stock_code: str, date: str) -> str:
+    """Key for GET /stocks/{code}/ticks. Never raises (key_builder runs
+    before handler validation): SH600519 and 600519 share one slot, and
+    20260101 / 2026-01-01 share one slot via _fin_key_date; garbage dates
+    fall through verbatim and simply never get stored (the handler 400s)."""
+    from stock_data.data_provider.utils.normalize import normalize_stock_code
+
+    return f"ticks:{normalize_stock_code(stock_code)}:{_fin_key_date(date)}"
 
 
 def make_fund_flow_cache_key(stock_code: str) -> str:

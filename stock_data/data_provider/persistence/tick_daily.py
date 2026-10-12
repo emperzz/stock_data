@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 # live probe: earlier dates answer HTTP 200 + {"error": "404:历史数据…"}).
 # "No data exists upstream" — NOT "nobody traded"; keep it distinct from a
 # non-trading day (spec §4.2 three-state rule).
-_TICK_ARCHIVE_START = "2026-08-13"
+TICK_ARCHIVE_START = "2026-08-13"
 
 _schema_initialized_paths: set[str] = set()
 
@@ -57,9 +57,12 @@ class TickResult:
     fetcher exists; spec D9).
     ``finalized``: True for a historical ``ok`` day, False for the today
     leg, None on gate statuses.
+    ``date``: the RESOLVED ``YYYY-MM-DD`` the result describes (input
+    None → latest trade date ≤ today); the route echoes it verbatim.
     """
 
     status: str
+    date: str
     ticks: list[dict] = field(default_factory=list)
     source: str | None = None
     finalized: bool | None = None
@@ -126,26 +129,26 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
         trade_date = resolved
 
     # ① 归档起点闸门：纯字符串比较，排在日历之前（空日历也正确）。
-    if trade_date < _TICK_ARCHIVE_START:
-        return TickResult(status="before_archive")
+    if trade_date < TICK_ARCHIVE_START:
+        return TickResult(status="before_archive", date=trade_date)
 
     # ② 交易日闸门（需要热日历）。
     _ensure_calendar(manager)
     if not is_trade_date(trade_date):
-        return TickResult(status="non_trading_day")
+        return TickResult(status="non_trading_day", date=trade_date)
 
     # ③ 当天 leg：永远实时，不读不写 DB（盘后定稿前是半成品，D5）。
     if trade_date == today:
         rows, _tuple_source = manager.get_tick_trades(code, trade_date)
-        return TickResult(status="ok", ticks=rows, source="zhitu", finalized=False)
+        return TickResult(status="ok", date=trade_date, ticks=rows, source="zhitu", finalized=False)
 
     # ④ 历史 leg：DB 先行 → miss 拉上游 → 落盘。
     cached = _read(code, trade_date)
     if cached is not None:
-        return TickResult(status="ok", ticks=cached, source="persistence", finalized=True)
+        return TickResult(status="ok", date=trade_date, ticks=cached, source="persistence", finalized=True)
     rows, _tuple_source = manager.get_tick_trades(code, trade_date)
     _write(code, trade_date, rows)
-    return TickResult(status="ok", ticks=rows, source="zhitu", finalized=True)
+    return TickResult(status="ok", date=trade_date, ticks=rows, source="zhitu", finalized=True)
 
 
 def _ensure_calendar(manager) -> None:

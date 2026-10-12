@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Path, Query, Request
 
-from ...data_provider.persistence import stock_list, trade_calendar
+from ...data_provider.persistence import stock_list, tick_daily, trade_calendar
 from ...data_provider.utils.normalize import code_to_exchange, market_tag, normalize_stock_code
 from ..cache import (
     cache_endpoint,
@@ -40,6 +40,7 @@ from ..cache import (
     get_stock_list_cache,
     get_stock_list_quote_cache,
     get_stock_list_quote_slow,
+    get_ticks_cache,
     make_announcements_cache_key,
     make_block_trade_cache_key,
     make_dividend_cache_key,
@@ -57,6 +58,7 @@ from ..cache import (
     make_stock_info_cache_key,
     make_stock_list_cache_key,
     make_stock_list_quote_cache_key,
+    make_ticks_cache_key,
 )
 from ..endpoint_meta import endpoint_meta
 from ..schemas import (
@@ -90,6 +92,8 @@ from ..schemas import (
     StockInfo,
     StockInfoResponse,
     StockQuote,
+    TickTrade,
+    TickTradesResponse,
 )
 from ._router import router
 from .errors import map_errors
@@ -767,6 +771,70 @@ def get_dividend(
 
 
 # ============================================================================
+# Tick trades — 逐笔成交 (spec docs/superpowers/specs/2026-10-12-zhitu-tick-trades-design.md)
+# ============================================================================
+
+
+@router.get(
+    "/stocks/{stock_code}/ticks",
+    response_model=TickTradesResponse,
+    responses={
+        503: {"model": ErrorResponse, "description": "Data unavailable"},
+        500: {"model": ErrorResponse, "description": "Server error"},
+    },
+    tags=["stocks"],
+)
+@endpoint_meta(
+    summary="逐笔成交（某交易日全日）",
+    markets=["csi"],
+    # 字符串而非枚举成员 —— manifest 用 DataCapability[cap_name] 解析且只捕
+    # KeyError，传枚举会被静默吞掉导致 fetchers 为空（spec rev2 P0-1）。
+    capabilities=["STOCK_TICK"],
+)
+@map_errors
+@cache_endpoint(
+    cache_fn=lambda *args, **kwargs: get_ticks_cache(),
+    key_builder=lambda stock_code, date: make_ticks_cache_key(stock_code, date),
+    hit_label="ticks",
+)
+def get_tick_trades(
+    stock_code: str = Path(max_length=20),
+    date: str = Query(default="", description="Trade date (YYYY-MM-DD | YYYYMMDD); 缺省=≤today 最近交易日"),
+) -> TickTradesResponse:
+    """One trading day of tick trades (逐笔成交), Zhitu sole provider.
+
+    The route owns input validation (ValueError→400 per map_errors, never
+    sunk into the fetcher); the ``tick_daily`` persistence layer owns the
+    date policy — before_archive / non-trading-day gates, the never-
+    persisted today leg, and lazy write-once persistence of finalized
+    historical days (spec §3). Upstream URL selection (4 paths) lives in
+    ZhituFetcher; empty ticks with status ``ok`` is the legitimate 停牌
+    fact, distinct from the two gate statuses (spec §4.2 three-state rule).
+    """
+    manager = get_manager()
+    _require_csi_stock_code(stock_code, manager, kind="tick", endpoint_kind="ticks")
+
+    qdate = _fin_query_date(date, "date") if date else None
+    today_str = _date.today().strftime("%Y-%m-%d")
+    if qdate is not None and qdate > today_str:
+        raise ValueError(f"date must not be later than today ({today_str})")
+
+    res = tick_daily.get_ticks(stock_code, qdate, manager)
+    name = stock_list.get_stock_name(normalize_stock_code(stock_code), manager=manager) or None
+    return TickTradesResponse(
+        stock_code=normalize_stock_code(stock_code),
+        name=name,
+        date=res.date,
+        data_status=res.status,
+        data_available_from=tick_daily.TICK_ARCHIVE_START if res.status == "before_archive" else None,
+        finalized=res.finalized,
+        volume_unit="share",
+        ticks=[TickTrade(**t) for t in res.ticks],
+        source=res.source,
+    )
+
+
+# ============================================================================
 # Financials — snapshot / single-quarter history / main-business composition
 # (spec docs/superpowers/specs/2026-10-08-stock-financial-data-design.md)
 # ============================================================================
@@ -774,17 +842,24 @@ def get_dividend(
 _FIN_COMPOSITION_CATEGORIES = {"product", "region", "industry"}
 
 
-def _require_csi_stock_code(stock_code: str, manager) -> None:
-    """Two-layer input guard for the financial routes, order fixed.
+def _require_csi_stock_code(
+    stock_code: str, manager, *, kind: str = "financial", endpoint_kind: str = "financials"
+) -> None:
+    """Two-layer input guard for csi-only per-stock routes, order fixed.
 
     1. Market gate: ``_reject_invalid_stock_code`` is a POSITIVE existence
        check against the stock list — a valid HK code can pass it once the
        HK list is populated. These endpoints are csi-only upstream (zzshare /
-       zhitu / eastmoney financial tables), so non-A-shares are rejected
-       first, before the manager is touched at all.
+       zhitu / eastmoney financial tables, zhitu zbjy ticks), so non-A-shares
+       are rejected first, before the manager is touched at all.
     2. Existence check: unknown / index codes → the standard 400 contract;
        index codes hit the generic fallback in ``_reject_invalid_stock_code``
-       (the financial endpoints have no ``/indices/...`` redirect).
+       (neither the financial nor the ticks endpoint has an
+       ``/indices/...`` redirect to point at).
+
+    ``kind`` feeds the 400 message ("financial endpoints cover SH/SZ/BJ
+    only."); ``endpoint_kind`` selects the redirect template in
+    ``_reject_invalid_stock_code`` when one exists.
     """
     if market_tag(stock_code) != "csi":
         raise HTTPException(
@@ -793,11 +868,11 @@ def _require_csi_stock_code(stock_code: str, manager) -> None:
                 "error": "invalid_request",
                 "message": (
                     f"Stock code {stock_code} is not an A-share (csi) code; "
-                    "financial endpoints cover SH/SZ/BJ only."
+                    f"{kind} endpoints cover SH/SZ/BJ only."
                 ),
             },
         )
-    _reject_invalid_stock_code(stock_code, endpoint_kind="financials", manager=manager)
+    _reject_invalid_stock_code(stock_code, endpoint_kind=endpoint_kind, manager=manager)
 
 
 def _fin_query_date(value: str | None, param: str) -> str | None:
