@@ -1,6 +1,6 @@
 # 个股逐笔成交 API（Zhitu + 本地持久化）设计
 
-日期：2026-10-12 · 状态：待用户审阅 · 分支：实现走 `feat/*`，本文档直接进 master
+日期：2026-10-12 · rev2（subagent 对抗评审后修订：2 P0 + 5 P1 全部验证属实并修复，P2 择要纳入）· 状态：待用户审阅 · 分支：实现走 `feat/*`，本文档直接进 master
 
 ## 1. 目的与背景
 
@@ -44,15 +44,32 @@
 
 ```
 GET /api/v1/stocks/{code}/ticks?date=YYYY-MM-DD          api/routes/stocks.py 新路由
-  │ 路由层校验（ValueError→400 归路由，fetcher 不抛参数异常）：
-  │   _reject_invalid_stock_code(code)（指数代码给 /indices 重定向文案）
+  │ 路由层校验（ValueError→400 归路由，fetcher 不抛参数异常）——两层，模式照抄
+  │ _require_csi_stock_code（stocks.py L777-800，其 docstring 明写 _reject_invalid_stock_code
+  │ 只是 POSITIVE existence check，HK 码暖化后会通过）：
+  │   a) market_tag(code) != "csi" → 400 not-A-share 文案
+  │   b) _reject_invalid_stock_code(code, endpoint_kind="ticks", manager=...)
+  │      —— 指数码命中 helpers.py L135 的 .get() fallback 文案
+  │      （"This endpoint does not serve index codes."；**禁止**给
+  │      _INDEX_CODE_HINT_TEMPLATES 加 "ticks" 模板——没有 /indices/{code}/ticks 可指）
   │   date 格式、date 晚于今天 → 400
   ▼
 persistence/tick_daily.get_ticks(code, date, manager)     ← 日期策略唯一决策点（pool_daily 先例）
   │  ① date <  _TICK_ARCHIVE_START("2026-08-13") → status="before_archive"，不读 DB、不打上游
-  │  ② not is_trade_date(date)                  → status="non_trading_day"，不读 DB、不打上游
+  │     （纯字符串比较，不依赖日历，日历冷态下依然正确工作）
+  │  ② 日历闸门（见下"日历冷态"）：确认非交易日 → status="non_trading_day"，不读 DB、不打上游
   │  ③ date == today                            → manager 直连，不读不写 DB，finalized=False
   │  ④ 历史交易日                                → 读 DB → miss 则 manager → 落盘 → finalized=True
+  │
+  │ 日历冷态（P1-5）：is_trade_date 在空表时恒 False（trade_calendar.py L128-139），
+  │ 会把一切日期误报成 "non_trading_day" 这个"真事实"。处理：
+  │   - 进入 ② 前发现日历表为空 → 经 manager.get_trade_calendar() best-effort 暖化一次后复查；
+  │   - 暖化后仍为空 → 抛 DataFetchError("trade calendar unavailable…") → 503。
+  │     绝不放行给上游判定（非交易日上游同样 dict-error，会把"无法判定"伪装成 503 上游故障，
+  │     正是本 spec D2 要杜绝的 unknown-as-fact）。pool_daily 对空日历选了"当非 volatile 继续"
+  │     （其 docstring L263-267，写侧安全默认）；ticks 的 ② 是读侧事实声明，必须显式不可知。
+  │   - 缺省 date 解析同理：get_latest_trade_date_on_or_before(today) 返回 None（L142-156）
+  │     且暖化后仍 None → 同一条 503。
   ▼
 manager.get_tick_trades(code, date) → _with_failover('csi', STOCK_TICK)   （唯一 provider：zhitu）
   ▼
@@ -91,10 +108,10 @@ ZhituFetcher.get_tick_trades(code, date)
 | `date` | str | 查询归属日 `YYYY-MM-DD` |
 | `data_status` | str | `"ok"` / `"non_trading_day"` / `"before_archive"` |
 | `data_available_from` | str\|null | 仅 `before_archive` 时 `"2026-08-13"`，否则 null |
-| `finalized` | bool | `date < today` 为 true；当天 leg false |
+| `finalized` | bool\|null | `ok` 时：`date < today` 为 true，当天 leg false；两个闸门态为 null（不适用——没有任何数据可谈定稿） |
 | `volume_unit` | str | 恒 `"share"` |
 | `ticks` | list[dict] | §4.1 行；非 `ok` 状态恒 `[]` |
-| `source` | str | `"zhitu"`（实时拉取/当天）或 `"persistence"`（历史 DB 命中） |
+| `source` | str\|null | `"zhitu"`（任何走了 manager 的 leg，**含停牌空日**）/ `"persistence"`（历史 DB 命中）/ `null`（两个闸门状态，无 serving fetcher，归 CLAUDE.md Source Tracking 第三类"缺失"）。注意：manager 对"fetcher 返回空列表且无错误"走 `([], "")` 成功路径（manager.py L436-441，`return_source` 给出的是空串），**persistence 层负责把非空判定后的 fetch leg 一律署名为 `"zhitu"`**，不消费 tuple 里的 source |
 
 **三态语义不可混**（board-overlap 事故原则："unknown 永远不能伪装成事实"）：
 
@@ -116,19 +133,28 @@ CREATE TABLE IF NOT EXISTS tick_daily (
     trade_date TEXT NOT NULL,      -- YYYY-MM-DD
     payload    BLOB  NOT NULL,     -- zlib.compress(json.dumps(归一化 ticks).encode("utf-8"))
     row_count  INTEGER NOT NULL,   -- 与 payload 同写；空日=0，用于完整性自检与调试
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL,        -- 显式写 datetime.now() 本地串（同 pool_daily 惯例，非 UTC DEFAULT）
     PRIMARY KEY (stock_code, trade_date)
 );
 ```
 
-- `init_schema()` 幂等，沿用 `pool_daily.py` 的 `_schema_initialized_paths`
-  按路径去重模式，并在 persistence 包初始化处随 pool_daily 一起注册。
+- `init_schema()` 幂等，沿用 `pool_daily.py` 的 `_schema_initialized_paths` 按路径
+  去重模式。注册是**两处**（P1-4，`persistence/__init__.py` 实测 L97-102 / L135
+  各是硬编码元组）：`init_schema()` 调用清单 **和** `reset_all()` 的
+  `_schema_initialized_paths.clear()` 元组。只加前者漏后者的后果：`reset_all()`
+  的 sqlite_master 扫描照样 DROP tick_daily，而 guard 未清使重建早退 → 表永久失踪
+  → 之后每次读写 `no such table` 500。§10 配 reset_all 回归测试钉死。
 - **写入时机**：仅 §3 的 ④（历史交易日、fetch 成功）。当天永不写；
   `before_archive`/`non_trading_day` 永不写（它们根本没有 fetch 调用）。
   合法空日写 `row_count=0` + 空数组 blob，下次命中直返，不再打上游。
 - **读取**：有行即返回（含 `row_count=0`）；区分"有行=查过"与"无行=未查"。
-- gzip：整天约 4400 行 JSON ≈ 300KB → zlib 后 40-60KB。编解码收进
-  `_encode_payload` / `_decode_payload` 两个 helper，不散落。
+  **损坏即 miss**（P2-5，自愈）：`_decode_payload` 解压/反序列化失败，或
+  `row_count` 与实际条数不一致 → logger warning + 按未命中重取并覆盖，
+  绝不让一坨坏 blob 把 (code,date) 永久毒成 500。
+- 压缩统一叫 **zlib**（不是 gzip 容器格式，P2-4）：整天约 4400 行 JSON ≈ 300KB
+  → zlib 后 40-60KB。编解码收进 `_encode_payload` / `_decode_payload` 两个 helper，不散落。
+- `updated_at` 显式写本地时间字符串（`datetime.now()`，同 pool_daily L129 的写法），
+  不用 `DEFAULT CURRENT_TIMESTAMP`（那是 UTC，P2-7）。纯调试字段，但沿用先例口径。
 - 并发 miss 双写：同一定稿数据 `INSERT OR REPLACE` 幂等覆盖，接受。
 - **已接受的残余风险**（用户确认）：凌晨 0 点后、上游盘后定稿任务尚未完成的
   时窗内，若恰好首次请求"昨天"，可能落一份不完整数据且按不可变约定不再刷新。
@@ -141,7 +167,14 @@ CREATE TABLE IF NOT EXISTS tick_daily (
   `get_ticks_cache()` 访问器，命名与其余 per-capability cache 一致。
 - 新 env 变量 `CACHE_TTL_STOCK_TICKS`，默认 **600** 秒（上游当天 leg 本身 60 分钟
   一批，600s 足够；历史 leg 的正确缓存是 SQLite，TTL 命中只是省一次本地读）。
-  maxsize=64 是内存上限约束：单响应 ~350KB，256 槽会到 90MB，不可取。
+  maxsize=64 的口径（P2-2 修正）：TTLCache 存的是 **Python 对象**（~4400 个 4 键 dict，
+  每槽实占 ~1MB，不是序列化后的 350KB），64 槽最坏 ~60-90MB。接受该上限，因为真正
+  会高频重复的只有当天 leg（600s TTL 下同一 hot code 一个槽），历史 leg 的正确缓存
+  是 SQLite；若观测到内存压力降 maxsize 即可，契约不变。
+- cache key（P2-3）：新增 `make_ticks_cache_key(code, date)`，照 `cache.py` 既有
+  key-builder 先例——code 经 `normalize_stock_code`（`SH600519` 与 `600519` 共享槽）、
+  date 做 dash 归一（`_fin_key_date` 先例）；key-builder 先于 handler 执行，**不得抛异常**
+  （非法输入留给 handler 的 400，不能死在 key 构造里）。
 - 受 `ENABLE_API_CACHE` 总开关控制（`cache_endpoint` 装饰器现有行为）。
 
 ## 7. Capability 与 manager
@@ -151,17 +184,28 @@ CREATE TABLE IF NOT EXISTS tick_daily (
 - `ZhituFetcher.supported_data_types` 追加 `STOCK_TICK`；其余 12 个 fetcher 不动。
 - `DataFetcherManager.get_tick_trades(stock_code, trade_date)` 走
   `_with_failover(market='csi', capability=STOCK_TICK)`，**不开**
-  `empty_is_failure`（停牌空日是真事实，dragon-tiger 式短路不适用于此）。
+  `empty_is_failure`（停牌空日是真事实，dragon-tiger 式短路不适用于此——
+  单 provider 下开了它等于把合法空日变 503）。已知行为：空列表命中 manager
+  L436-441 的成功路径 `([], "")`，不抛错、tuple source 为空串——所以
+  **路由/persistence 不消费 manager 的 source**，fetch leg 一律署名 `"zhitu"`（§4.2）。
 - 单 provider 时 failover 链长度为 1，符合先例（NORTH_FLOW）。
 
 ## 8. 路由与 explorer
 
 - 文件 `api/routes/stocks.py`，路径 `/stocks/{code}/ticks`。
 - 装饰器栈（硬性规定顺序）：
-  `@router.get → @endpoint_meta(summary=..., markets=["csi"], capabilities=[DataCapability.STOCK_TICK]) → @map_errors → @cache_endpoint(...) → def get_tick_trades(...)`
+  `@router.get → @endpoint_meta(summary=..., markets=["csi"], capabilities=["STOCK_TICK"]) → @map_errors → @cache_endpoint(...) → def get_tick_trades(...)`
   （同步 handler；`@endpoint_meta` 必须原样返回 func，否则 manifest 静默丢路由）。
+- **`capabilities` 传字符串 `"STOCK_TICK"`，不是枚举成员**（P0-1）：
+  `EndpointMeta.capabilities` 注解是 `list[str]`（endpoint_meta.py L54），
+  `manifest.py::_resolve_fetchers` 用 `DataCapability[cap_name]` 解析且只捕 KeyError
+  （L286-291）——传枚举成员时 `_member_map__[member]` 恰好抛 KeyError 被吞、静默
+  `continue`，该端点 fetchers 数组为空且无任何报错，正是 CLAUDE.md 警告的
+  silent manifest loss 同类事故。全仓先例（stocks.py 各路由）均为字符串。
 - `@endpoint_meta` 提供后，explorer 列表、`/control/fetcher-test`
-  Stage 2 drill-down（zhitu 行）自动出现，无需 explorer 侧改动。
+  Stage 2 drill-down（zhitu 行）自动出现，无需 explorer 侧改动
+  （前提：capabilities 按上条传字符串；`CAPABILITY_TO_METHOD` 默认方法名
+  `get_tick_trades` 正确，**不需要** `fetcher_method` 覆盖，CLAUDE.md 覆盖表不加行）。
 - 错误→状态码：路由校验 ValueError → 400；`DataFetchError` → 503；
   其余 → 500 `{"error":"internal_error"}`（均依赖 map_errors，不手写 try/except）。
 
@@ -169,20 +213,26 @@ CREATE TABLE IF NOT EXISTS tick_daily (
 
 | 场景 | fetcher | persistence | 路由 |
 |---|---|---|---|
-| 上游 200 + list（含空） | 归一化返回 | 历史 leg 落盘 | 200 `ok` |
-| 上游 200 + `{"error":…}` | `DataFetchError`（文案 GBK 解码容错） | 不写 | 503 |
+| 上游 200 + list（含空） | 归一化返回 | 历史 leg 落盘 | 200 `ok`，`ticks=[]` 也照写 |
+| 上游 200 + `{"error":…}` | `DataFetchError` | 不写 | 503 |
 | 上游非 list 结构 / 全部坏行 | `DataFetchError` | 不写 | 503 |
-| 网络错误 / 超时 | tenacity 重试后 `DataFetchError` | 不写 | 503 |
-| date < 2026-08-13 | （不被调用） | `before_archive` | 200 + null ticks |
-| 非交易日 | （不被调用） | `non_trading_day` | 200 + null ticks |
+| 网络错误 / 超时 | `DataFetchError`（`utils/http.py::json_get` **无重试**——实测 grep 全文件零 tenacity；CLAUDE.md"tenacity wraps json_get"那句本身过时，勿照抄进实现或测试） | 不写 | 503 |
+| date < 2026-08-13（不含当日） | （不被调用） | `before_archive` | 200 + `ticks=[]` |
+| date == 2026-08-13 且上游当天恰好无归档 | （被调用） | dict-error → 503 | 503（忠实报告上游无数据，不降级成 before_archive） |
+| 非交易日（有日历数据判定） | （不被调用） | `non_trading_day` | 200 + `ticks=[]` |
+| **日历表空且暖化失败** | （不被调用） | `DataFetchError("trade calendar unavailable")` | 503——绝不伪报 `non_trading_day`（§3 日历冷态） |
 | date 未来 / 格式错 | （不被调用） | （不被调用） | 400 |
-| 指数代码（000300 等） | — | — | 400 重定向文案（`_reject_invalid_stock_code` 现有分支） |
+| HK/US 代码（HK00700/AAPL） | （不被调用） | （不被调用） | 400 not-A-share 文案（market_tag 闸门，§3a） |
+| 指数代码（000300 等） | — | （不被调用） | 400 fallback 文案 "This endpoint does not serve index codes."（**非**重定向文案，§3b；无 /indices/…/ticks 可指） |
 | 不在 stock_list 的代码 | （不被调用） | （不被调用） | 400 not-found 文案（`_reject_invalid_stock_code`） |
-| 在列表但 zhitu 无数据（如已退市） | `DataFetchError`（上游 dict-error） | 不写 | 503 |
+| 在列表但 zhitu 无数据（退市等） | `DataFetchError`（上游 dict-error） | 不写 | 503 |
+| 前缀表外六位码（B 股 900xxx 等，`code_to_exchange`→None） | 走 `/hs/` → 上游 dict-error → `DataFetchError` | 不写 | 503（P2-6：行为可接受，结局明示） |
 
-代码合法性由路由层 `_reject_invalid_stock_code` 按 stock_list 判定（400）；
-"在列表但上游逐笔覆盖缺失"无法预判，落 503——与其余按代码查询端点的
-现行分层一致（路由管可判定的，fetcher 故障归 503）。
+代码合法性由路由层两层守卫判定（400）；"在列表但上游逐笔覆盖缺失"无法预判，
+落 503——与其余按代码查询端点的现行分层一致（路由管可判定的，fetcher 故障归 503）。
+GBK 文案的"容错"仅指不崩（P2-8）：`_fetch_json` 只分类 `{"detail"…}`，`{"error"…}`
+会原样透传、解码炸时返回 None——方法层"非 list → `DataFetchError`"一条规则同时
+覆盖透传、None 与乱码三种情形，日志文案乱码可接受，不试图还原中文。
 
 ## 10. 测试计划
 
@@ -193,20 +243,27 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
   - URL 四象限选择（HS/BJ × 当天/历史），断言最终请求 path；
   - 升序排序与文档倒序声称无关——构造乱序输入验证显式排序；
   - `ts→side` 映射、未知 ts 坏行丢弃、缺字段行丢弃、全坏→`DataFetchError`；
-  - dict-error envelope → `DataFetchError`；
+  - dict-error envelope → `DataFetchError`——显式断言走的是"非 list→失败"规则本身
+    （`_fetch_json` 只分类 `detail` 键、`{"error"}` 会原样透传；GBK 乱码文案进日志
+    可接受，"容错"仅指不崩，不承诺还原中文）；
   - `live_network` 标记的真实探针一条（600000 昨日）。
 - `tests/test_tick_daily_persistence.py`（temp DB，monkeypatch manager）
   - ①② 两个闸门**断言 manager 未被调用**（before_archive / 非交易日）；
+  - **日历冷态**：空表时 ② 触发一次 `get_trade_calendar` 暖化；暖化后仍空 →
+    `DataFetchError`，绝不返回 `non_trading_day`（§3）；
   - 当天 leg：断言无读无写；
   - 历史 miss→fetch→写→再读命中 `source="persistence"` 且 manager 不再被调；
   - 空日 `row_count=0` 落盘并命中（不再打上游）；
-  - gzip roundtrip 与 `row_count` 一致性。
+  - zlib roundtrip 与 `row_count` 一致性；**损坏 payload**（手改坏 BLOB / 计数不符）
+    → 按 miss 自愈重取覆盖，不 500；
+  - **reset_all 回归**：`persistence.reset_all()` 后 tick_daily 存在且可读写
+    （钉死 §5 的双处注册，防 P1-4 的永久失踪）。
 - `tests/test_routes_ticks.py`
-  - 三态响应矩阵（ok/non_trading_day/before_archive 各自 status/ticks/
-    data_available_from/finalized/source）；
-  - 缺省 date 解析（周末→最近交易日）；400 四例（未来日 / 坏格式 / 指数码
-    重定向文案 / 不在 stock_list 的 not-found 文案）；
-  - 契约字段全在（`name` 可为 null）。
+  - 三态响应矩阵（ok/non_trading_day/before_archive 各自 status/ticks(=[])/
+    data_available_from/finalized/source——**闸门态 source 为 null**）；
+  - 缺省 date 解析（周末→最近交易日）；400 五例（未来日 / 坏格式 / 指数码
+    **fallback 文案** / 不在 stock_list 的 not-found 文案 / HK·US 码 not-A-share 文案）；
+  - 契约字段全在（`name` 可为 null）；停牌空日 `ok + [] + source="zhitu"`。
 - 自动覆盖：`test_capability_method_map.py`、explorer manifest、
   `test_map_errors_async_handlers.py`（sync handler 不受约束）。
 
@@ -221,6 +278,8 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
 | D5 | 定稿规则 = 跨过日界即落盘，接受凌晨未定稿窄窗 | 用户确认；定稿任务在晚间完成 + 需恰好凌晨首查该票该日，概率极低；补救钩子位置已在 §5 标注 |
 | D6 | 顺序以实测为准（升序），fetcher 显式排序 | §2.2 实测与文档矛盾，不信任上游顺序 |
 | D7 | 上游顺序判定/闸门全在 persistence，fetcher 不做日期策略 | pool_daily "日期策略集中一处" 先例；fetcher 只按 date==today 选 URL（传输层事实） |
+| D8 | 日历冷态：暖化失败 → 503，不放行上游判定 | pool_daily 的空日历默认（当非 volatile 继续）是**写侧**安全选择；ticks 的 `non_trading_day` 是**读侧事实声明**，放行会让真周末变 503 上游故障、日历故障与上游故障不可区分——503 带 "trade calendar unavailable" 是唯一诚实出口（评审 P1-5 建议"暖化或显式 unavailable"，取后者并前置一次暖化） |
+| D9 | `source` 三态：fetch leg 恒署 `"zhitu"`（含空日）、DB 命中 `"persistence"`、闸门态 `null` | manager 空链返回 `([], "")`（L436-441），tuple source 不可消费；闸门态无任何 serving fetcher，归 CLAUDE.md Source Tracking 第三类"缺失"，比伪造署名诚实（评审 P1-1） |
 
 ## 12. 明确不做（YAGNI）
 
@@ -235,7 +294,8 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
 - `zhitu_fetcher.py` module docstring：4 端点、单位、限频、GBK-error、实测顺序事实；
 - `docs/api-reference.md`：新端点节（三态语义表 + payload 体积提示：单日 ~4400 行 /
   ~350KB，agent 应逐日拉取而非多日扇出）；
-- `docs/source-tracking.md`：`/stocks/{code}/ticks` 行（`zhitu` / `persistence`）；
+- `docs/source-tracking.md`：`/stocks/{code}/ticks` 行（`zhitu` / `persistence` /
+  闸门态 `null`——归"无单一 serving fetcher"第三类，同 `/agent/*` 约定）；
 - `.env.example`：`CACHE_TTL_STOCK_TICKS`；
 - `CLAUDE.md`：fetcher overview 表 Zhitu 行 capabilities 追加 `STOCK_TICK`、
   API→Capability 路由表加行、Standardized Data Schema 加三态语义要点。
