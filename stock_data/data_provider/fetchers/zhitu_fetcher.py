@@ -32,6 +32,7 @@ from ..utils.code_converter import (
     to_zhitu_index_market_suffix,
     to_zhitu_market_suffix,
 )
+from ..utils.normalize import code_to_exchange
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,13 @@ class ZhituFetcher(BaseFetcher):
         # 财务备源 (/hs/fin/income 差分推导, spec 2026-10-08) — 无 BJ 覆盖
         | DataCapability.STOCK_FINANCIAL
         | DataCapability.STOCK_FINANCIAL_SERIES
+        # 逐笔成交 (zbjy, spec 2026-10-12) — 单源能力；沪深 /hs/、京市 /bj/ 双前缀
+        | DataCapability.STOCK_TICK
     )
+
+    # 上游 ts (交易方向) → 归一化 side。0/1/2 = 中性盘/买入/卖出（快照级外内盘
+    # 归责，非委托级逐笔）。其他值视为坏行（实测未见，防御上游加值时静默混入）。
+    _TICK_SIDE_BY_TS: dict[int, str] = {0: "neutral", 1: "buy", 2: "sell"}
 
     def __init__(self):
         self._token = os.getenv("ZHITU_TOKEN", "").strip()
@@ -1027,6 +1034,80 @@ class ZhituFetcher(BaseFetcher):
         for r in rows:
             r.pop("time", None)
         return rows
+
+    # ---------- tick trades (逐笔成交, zbjy) ----------
+
+    def get_tick_trades(self, code: str, trade_date: str) -> list[dict]:
+        """One trading day of 逐笔成交 via Zhitu ``zbjy`` (spec 2026-10-12).
+
+        URL selection (2×2): ``code_to_exchange(code) == "BJ"`` picks the
+        京市 prefix ``/bj/stock/real/zbjy``, everything else ``/hs/real/zbjy``;
+        ``trade_date == today`` hits the 当天 endpoint (bare ``/{code}``), any
+        earlier date the 历史 endpoint (``/{yyyyMMdd}/{code}``).
+
+        Upstream facts (PROBED 2026-10-12 — trust these over the docs):
+        - success is a JSON list of ``{d,t,v,p,ts}`` with ``v`` in **股** and
+          ``p`` in 元; rows after 15:00 (盘后固定价格交易) exist and are kept;
+        - the payload arrives ASCENDING in practice while the docs claim
+          descending — we always re-sort explicitly (spec D6);
+        - every error is ``HTTP 200`` + a JSON **dict** ``{"error": "404:…"}``
+          (GBK text; garbled log is acceptable, "tolerant" only means
+          "doesn't crash"). A non-list result therefore means failure.
+
+        Returns normalized rows ascending by time:
+        ``{"time": "HH:MM:SS", "price": float, "volume": int, "side": str}``.
+
+        Raises:
+            DataFetchError: fetch failure (no token / network / dict-error
+                envelope / non-list) or a non-empty payload whose rows are
+                ALL malformed. A legitimately empty trading day (停牌)
+                returns ``[]`` — never raise, never fake.
+        """
+        code = normalize_stock_code(code)
+        today_str = date.today().strftime("%Y-%m-%d")
+        prefix = "/bj/stock/real/zbjy" if code_to_exchange(code) == "BJ" else "/hs/real/zbjy"
+        if trade_date == today_str:
+            path = f"{prefix}/{code}"
+        else:
+            path = f"{prefix}/{trade_date.replace('-', '')}/{code}"
+
+        data = self._fetch_json(path, op_label=f"tick_trades {code} {trade_date}")
+        if not isinstance(data, list):
+            # Covers the {"error": ...} envelope, None (network / missing
+            # token — _fetch_json's failure channel), and any future
+            # structural drift. _fetch_json only classifies the "detail"
+            # key, so the "error" dict lands here verbatim by design.
+            raise DataFetchError(f"Zhitu tick trades unavailable for {code} {trade_date}")
+
+        rows: list[dict] = []
+        dropped = 0
+        for r in data:
+            row = self._parse_tick_row(r)
+            if row is None:
+                dropped += 1
+                continue
+            rows.append(row)
+        if dropped:
+            logger.warning(f"[ZhituFetcher] tick_trades {code} {trade_date}: dropped {dropped} malformed rows")
+        if data and not rows:
+            raise DataFetchError(f"Zhitu tick trades for {code} {trade_date}: no valid rows in payload")
+        rows.sort(key=lambda r: r["time"])
+        return rows
+
+    def _parse_tick_row(self, row: object) -> dict | None:
+        """One zbjy row → normalized tick, or None if unusable."""
+        if not isinstance(row, dict):
+            return None
+        t = row.get("t")
+        price = safe_float(row.get("p"))
+        volume = safe_int(row.get("v"))
+        ts = safe_int(row.get("ts"))
+        if not isinstance(t, str) or not t or price is None or volume is None or price <= 0:
+            return None
+        side = self._TICK_SIDE_BY_TS.get(ts) if ts is not None else None
+        if side is None:
+            return None
+        return {"time": t, "price": price, "volume": volume, "side": side}
 
     # ---------- holder_num (hs/gs/gdbh) ----------
 

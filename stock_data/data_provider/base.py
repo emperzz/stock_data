@@ -206,6 +206,7 @@ class DataCapability(Flag):
     STOCK_FINANCIAL = auto()  # 财务快照（单季盈利+日频估值；zzshare 主/zhitu 差分备）
     STOCK_FINANCIAL_SERIES = auto()  # 单季历史财务序列（zzshare 主/zhitu 差分备）
     STOCK_MAIN_BUSINESS = auto()  # 主营构成（EastMoney F10 单源，含 BJ）
+    STOCK_TICK = auto()  # 个股逐笔成交（某交易日全日快照序列，Zhitu 单源，spec 2026-10-12）
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -257,6 +258,7 @@ CAPABILITY_TO_METHOD: dict[DataCapability, str] = {
     DataCapability.STOCK_FINANCIAL: "get_financial_snapshot",
     DataCapability.STOCK_FINANCIAL_SERIES: "get_financial_history",
     DataCapability.STOCK_MAIN_BUSINESS: "get_main_business_composition",
+    DataCapability.STOCK_TICK: "get_tick_trades",
 }
 
 

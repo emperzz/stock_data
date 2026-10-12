@@ -53,6 +53,7 @@ CAPABILITY_LABELS: dict[str, dict[str, str]] = {
     "STOCK_FINANCIAL": {"label": "财务快照", "icon": "🧾"},
     "STOCK_FINANCIAL_SERIES": {"label": "财务历史", "icon": "📚"},
     "STOCK_MAIN_BUSINESS": {"label": "主营构成", "icon": "🧩"},
+    "STOCK_TICK": {"label": "逐笔成交", "icon": "🧾"},
     "FUND_FLOW": {"label": "资金流", "icon": "💸"},
     "HOT_TOPICS": {"label": "热点题材", "icon": "🔥"},
     "NORTH_FLOW": {"label": "北向资金", "icon": "🌏"},
