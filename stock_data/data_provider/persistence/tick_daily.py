@@ -30,10 +30,10 @@ import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from . import db
-from .db import get_connection
 from ..base import DataFetchError
 from ..utils.normalize import normalize_stock_code
+from . import db
+from .db import get_connection
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,11 @@ logger = logging.getLogger(__name__)
 # non-trading day (spec §4.2 three-state rule).
 TICK_ARCHIVE_START = "2026-08-13"
 
+# 停牌空日时 manager tuple 的 source 是 ""（([], "") 成功路径），署名回退到
+# 该常量。Casing 遵循 /stocks/* 家族的 CamelCase fetcher.name 惯例
+# （docs/source-tracking.md 2026-10-08 注，test_routes.py 钉住）。
+_TICK_FETCHER_NAME = "ZhituFetcher"
+
 _schema_initialized_paths: set[str] = set()
 
 
@@ -51,8 +56,9 @@ class TickResult:
     """Outcome of the date-policy decision + persistence read/write.
 
     ``status``: ``"ok"`` | ``"non_trading_day"`` | ``"before_archive"``.
-    ``source``: ``"zhitu"`` for any fetch leg (manager's tuple source is
-    not consumed — an empty day legitimately returns ``([], "")``),
+    ``source``: fetcher name (CamelCase, stocks-family convention — the
+    manager tuple's source when non-empty, ``_TICK_FETCHER_NAME`` fallback
+    for a legitimate empty day whose tuple is ``([], "")``),
     ``"persistence"`` on a DB hit, ``None`` on gate statuses (no serving
     fetcher exists; spec D9).
     ``finalized``: True for a historical ``ok`` day, False for the today
@@ -139,16 +145,30 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
 
     # ③ 当天 leg：永远实时，不读不写 DB（盘后定稿前是半成品，D5）。
     if trade_date == today:
-        rows, _tuple_source = manager.get_tick_trades(code, trade_date)
-        return TickResult(status="ok", date=trade_date, ticks=rows, source="zhitu", finalized=False)
+        rows, tuple_source = manager.get_tick_trades(code, trade_date)
+        return TickResult(
+            status="ok",
+            date=trade_date,
+            ticks=rows,
+            source=tuple_source or _TICK_FETCHER_NAME,
+            finalized=False,
+        )
 
     # ④ 历史 leg：DB 先行 → miss 拉上游 → 落盘。
     cached = _read(code, trade_date)
     if cached is not None:
-        return TickResult(status="ok", date=trade_date, ticks=cached, source="persistence", finalized=True)
-    rows, _tuple_source = manager.get_tick_trades(code, trade_date)
+        return TickResult(
+            status="ok", date=trade_date, ticks=cached, source="persistence", finalized=True
+        )
+    rows, tuple_source = manager.get_tick_trades(code, trade_date)
     _write(code, trade_date, rows)
-    return TickResult(status="ok", date=trade_date, ticks=rows, source="zhitu", finalized=True)
+    return TickResult(
+        status="ok",
+        date=trade_date,
+        ticks=rows,
+        source=tuple_source or _TICK_FETCHER_NAME,
+        finalized=True,
+    )
 
 
 def _ensure_calendar(manager) -> None:

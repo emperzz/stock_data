@@ -1163,7 +1163,7 @@ class TickTradesResponse(BaseModel):
     ticks: list[TickTrade] = Field(default_factory=list)
     source: str | None = Field(
         default=None,
-        description="'zhitu'（实时拉取，含空日）/ 'persistence'（历史 DB 命中）/ null（闸门态）",
+        description="'ZhituFetcher'（实时拉取，含停牌空日）/ 'persistence'（历史 DB 命中）/ null（闸门态）",
     )
 
 

@@ -16,6 +16,18 @@ ROE is not additive — no fake conversions). Empty answer = ``None`` / ``[]``
 404 for 北交所 — BJ coverage exists nowhere in this chain's zhitu leg.
 ``/hs/fin/ratios`` and ``/hs/gs/cwzb`` exist but are cumulative-basis /
 ``"--"``-riddled and intentionally unused.
+
+Tick trades (spec docs/superpowers/specs/2026-10-12-zhitu-tick-trades-design.md):
+``get_tick_trades`` wraps four ``zbjy`` URL forms — 沪深 ``/hs/real/zbjy/`` and
+京市 ``/bj/stock/real/zbjy/``, each × (当天 bare ``/{code}`` | 历史
+``/{yyyyMMdd}/{code}``). Probed upstream facts that override the docs: payload
+arrives ASCENDING (docs claim 倒序; we re-sort), v is 股, rows after 15:00
+(盘后固定价格交易) exist, and EVERY error is HTTP 200 + a JSON dict
+``{"error": "404:…"}`` with GBK text (garbled logs are tolerated, not
+re-decoded). History archive starts 2026-08-13 — the gate lives in
+``persistence/tick_daily``, never here. Today's data finalizes post-close
+(~60 min batch cadence intraday). ``[]`` is the legitimate 停牌 all-day no
+trade answer and must never raise.
 """
 
 import logging

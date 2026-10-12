@@ -197,7 +197,7 @@ class TestErrorClassification:
             "stock_data.data_provider.utils.http.requests.get",
             side_effect=requests.ConnectionError("boom"),
         )
-        started = mg.start()
+        mg.start()
         try:
             with pytest.raises(DataFetchError):
                 fetcher.get_tick_trades("600000", HIST_DATE)
@@ -250,3 +250,20 @@ class TestRowSanitising:
         finally:
             mg.stop()
         assert len(out) == 1
+
+
+@pytest.mark.live_network
+def test_live_probe_hs_history():
+    """真实上游一条历史逐笔（默认 pytest 不选 live_network；CI/手工 -m '' 跑）。
+
+    非交易日/网络故障由 conftest 的 network-to-xfail hook 降级为 x。
+    """
+    from datetime import date, timedelta
+
+    f = ZhituFetcher()
+    if not f.is_available():
+        pytest.skip("ZHITU_TOKEN not configured")
+    yesterday = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    rows = f.get_tick_trades("600000", yesterday)
+    assert all({"time", "price", "volume", "side"} <= set(r) for r in rows)
+    assert [r["time"] for r in rows] == sorted(r["time"] for r in rows)

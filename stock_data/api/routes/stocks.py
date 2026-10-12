@@ -799,7 +799,9 @@ def get_dividend(
 )
 def get_tick_trades(
     stock_code: str = Path(max_length=20),
-    date: str = Query(default="", description="Trade date (YYYY-MM-DD | YYYYMMDD); 缺省=≤today 最近交易日"),
+    date: str = Query(
+        default="", description="Trade date (YYYY-MM-DD | YYYYMMDD); 缺省=≤today 最近交易日"
+    ),
 ) -> TickTradesResponse:
     """One trading day of tick trades (逐笔成交), Zhitu sole provider.
 
@@ -826,7 +828,9 @@ def get_tick_trades(
         name=name,
         date=res.date,
         data_status=res.status,
-        data_available_from=tick_daily.TICK_ARCHIVE_START if res.status == "before_archive" else None,
+        data_available_from=tick_daily.TICK_ARCHIVE_START
+        if res.status == "before_archive"
+        else None,
         finalized=res.finalized,
         volume_unit="share",
         ticks=[TickTrade(**t) for t in res.ticks],

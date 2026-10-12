@@ -48,7 +48,10 @@ class _StubManager:
         self.tick_calls.append((code, trade_date))
         if self._raises:
             raise DataFetchError("upstream down")
-        return list(self._rows), "zhitu"
+        # 真实 manager 语义: 非空结果 tuple source = fetcher.name；
+        # 合法空日走 ([], "") 成功路径（L436-441）
+        rows = list(self._rows)
+        return rows, ("ZhituFetcher" if rows else "")
 
     def get_trade_calendar(self):
         self.cal_calls += 1
@@ -121,7 +124,7 @@ class TestTodayLeg:
         res = tick_daily.get_ticks("600000", TODAY, stub)
         assert res.status == "ok"
         assert res.finalized is False
-        assert res.source == "zhitu"
+        assert res.source == "ZhituFetcher"
         assert stub.tick_calls == [("600000", TODAY)]
         conn = get_connection()
         n = conn.execute("SELECT COUNT(*) FROM tick_daily").fetchone()[0]
@@ -133,7 +136,7 @@ class TestHistoryLeg:
         stub = _StubManager()
         res = tick_daily.get_ticks("600000", HIST, stub)
         assert res.status == "ok"
-        assert res.source == "zhitu"
+        assert res.source == "ZhituFetcher"
         assert res.finalized is True
         assert res.ticks == _SAMPLE_TICKS
 
@@ -145,7 +148,7 @@ class TestHistoryLeg:
     def test_empty_legitimate_day_persisted(self, tmp_db, pinned_today, seeded_cal):
         stub = _StubManager(rows=[])
         res = tick_daily.get_ticks("600588", HIST, stub)  # 停牌示例
-        assert res.status == "ok" and res.ticks == [] and res.source == "zhitu"
+        assert res.status == "ok" and res.ticks == [] and res.source == "ZhituFetcher"
         res2 = tick_daily.get_ticks("600588", HIST, stub)
         assert res2.source == "persistence"
         assert len(stub.tick_calls) == 1
@@ -160,7 +163,6 @@ class TestHistoryLeg:
         stub = _StubManager(raises=True)
         with pytest.raises(DataFetchError):
             tick_daily.get_ticks("600000", HIST, stub)
-        conn = get_connection()
         assert tick_daily._read("600000", HIST) is None
 
 
@@ -178,7 +180,7 @@ class TestCorruptedBlobSelfHealing:
                 (zlib.compress(b"not json"), "600000", HIST),
             )
         res = tick_daily.get_ticks("600000", HIST, stub)
-        assert res.source == "zhitu"  # 重取覆盖，自愈
+        assert res.source == "ZhituFetcher"  # 重取覆盖，自愈
         assert len(stub.tick_calls) == 2
 
     def test_row_count_mismatch_is_miss(self, tmp_db, pinned_today, seeded_cal):
@@ -191,7 +193,7 @@ class TestCorruptedBlobSelfHealing:
                 ("600000", HIST),
             )
         res = tick_daily.get_ticks("600000", HIST, stub)
-        assert res.source == "zhitu"
+        assert res.source == "ZhituFetcher"
         assert len(stub.tick_calls) == 2
         # 自愈后 row_count 归真
         conn = get_connection()
@@ -247,6 +249,6 @@ class TestRegistration:
         persistence.reset_all()
         # 表存在且可读写（reset 后为空 → 重新 fetch 落盘；日历冷态经暖化恢复）
         res = tick_daily.get_ticks("600000", HIST, stub)
-        assert res.status == "ok" and res.source == "zhitu"
+        assert res.status == "ok" and res.source == "ZhituFetcher"
         res = tick_daily.get_ticks("600001", HIST, stub)
         assert res.status == "ok"

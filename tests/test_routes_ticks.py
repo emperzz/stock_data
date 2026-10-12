@@ -46,7 +46,8 @@ class _StubManager:
         self.tick_calls.append((code, trade_date))
         if self._raises:
             raise DataFetchError("upstream down")
-        return list(self._rows), "zhitu"
+        rows = list(self._rows)
+        return rows, ("ZhituFetcher" if rows else "")
 
     def get_all_stocks(self, market):
         # persistence._fetch_stock_list 按 (rows, source) 解包
@@ -88,7 +89,7 @@ class TestOkStates:
         j = r.json()
         assert j["data_status"] == "ok"
         assert j["date"] == HIST
-        assert j["source"] == "zhitu"
+        assert j["source"] == "ZhituFetcher"
         assert j["finalized"] is True
         assert j["ticks"] == _TICKS
         assert j["volume_unit"] == "share"
@@ -105,7 +106,7 @@ class TestOkStates:
         j = r.json()
         assert j["data_status"] == "ok"
         assert j["finalized"] is False
-        assert j["source"] == "zhitu"
+        assert j["source"] == "ZhituFetcher"
         assert wired.tick_calls == [("600519", TODAY)]
 
     def test_empty_day_is_ok_not_error(self, client, wired):
@@ -113,7 +114,7 @@ class TestOkStates:
         r = client.get(_url(date=HIST))
         assert r.status_code == 200
         j = r.json()
-        assert j["data_status"] == "ok" and j["ticks"] == [] and j["source"] == "zhitu"
+        assert j["data_status"] == "ok" and j["ticks"] == [] and j["source"] == "ZhituFetcher"
 
     def test_default_date_resolves(self, client, wired):
         r = client.get(_url())
@@ -205,11 +206,9 @@ class TestManifestP0Regression:
 
 class TestCacheKey:
     def test_variants_share_slot(self):
-        assert (
-            api_cache.make_ticks_cache_key("SH600519", HIST)
-            == api_cache.make_ticks_cache_key("600519", HIST)
+        assert api_cache.make_ticks_cache_key("SH600519", HIST) == api_cache.make_ticks_cache_key(
+            "600519", HIST
         )
-        assert (
-            api_cache.make_ticks_cache_key("600519", "20261009")
-            == api_cache.make_ticks_cache_key("600519", HIST)
-        )
+        assert api_cache.make_ticks_cache_key(
+            "600519", "20261009"
+        ) == api_cache.make_ticks_cache_key("600519", HIST)

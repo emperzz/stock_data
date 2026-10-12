@@ -111,7 +111,7 @@ ZhituFetcher.get_tick_trades(code, date)
 | `finalized` | bool\|null | `ok` 时：`date < today` 为 true，当天 leg false；两个闸门态为 null（不适用——没有任何数据可谈定稿） |
 | `volume_unit` | str | 恒 `"share"` |
 | `ticks` | list[dict] | §4.1 行；非 `ok` 状态恒 `[]` |
-| `source` | str\|null | `"zhitu"`（任何走了 manager 的 leg，**含停牌空日**）/ `"persistence"`（历史 DB 命中）/ `null`（两个闸门状态，无 serving fetcher，归 CLAUDE.md Source Tracking 第三类"缺失"）。注意：manager 对"fetcher 返回空列表且无错误"走 `([], "")` 成功路径（manager.py L436-441，`return_source` 给出的是空串），**persistence 层负责把非空判定后的 fetch leg 一律署名为 `"zhitu"`**，不消费 tuple 里的 source |
+| `source` | str\|null | `"ZhituFetcher"`（任何走了 manager 的 leg，**含停牌空日**）/ `"persistence"`（历史 DB 命中）/ `null`（两个闸门状态，无 serving fetcher，归 CLAUDE.md Source Tracking 第三类"缺失"）。大小写按 `/stocks/*` 家族 CamelCase `fetcher.name` 惯例（`docs/source-tracking.md` 2026-10-08 注，`test_routes.py` 钉住）。注意：manager 对"fetcher 返回空列表且无错误"走 `([], "")` 成功路径（manager.py L436-441，`return_source` 给出的是空串）——**persistence 消费 tuple source，非空用之（今日/正常日即 `"ZhituFetcher"`），空串时回退常量 `"ZhituFetcher"`**（停牌空日） |
 
 **三态语义不可混**（board-overlap 事故原则："unknown 永远不能伪装成事实"）：
 
@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS tick_daily (
   `empty_is_failure`（停牌空日是真事实，dragon-tiger 式短路不适用于此——
   单 provider 下开了它等于把合法空日变 503）。已知行为：空列表命中 manager
   L436-441 的成功路径 `([], "")`，不抛错、tuple source 为空串——所以
-  **路由/persistence 不消费 manager 的 source**，fetch leg 一律署名 `"zhitu"`（§4.2）。
+  persistence **消费 tuple source，空串时回退常量 `"ZhituFetcher"`**（§4.2/D9）。
 - 单 provider 时 failover 链长度为 1，符合先例（NORTH_FLOW）。
 
 ## 8. 路由与 explorer
@@ -263,7 +263,7 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
     data_available_from/finalized/source——**闸门态 source 为 null**）；
   - 缺省 date 解析（周末→最近交易日）；400 五例（未来日 / 坏格式 / 指数码
     **fallback 文案** / 不在 stock_list 的 not-found 文案 / HK·US 码 not-A-share 文案）；
-  - 契约字段全在（`name` 可为 null）；停牌空日 `ok + [] + source="zhitu"`。
+  - 契约字段全在（`name` 可为 null）；停牌空日 `ok + [] + source="ZhituFetcher"`。
 - 自动覆盖：`test_capability_method_map.py`、explorer manifest、
   `test_map_errors_async_handlers.py`（sync handler 不受约束）。
 
@@ -279,7 +279,7 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
 | D6 | 顺序以实测为准（升序），fetcher 显式排序 | §2.2 实测与文档矛盾，不信任上游顺序 |
 | D7 | 上游顺序判定/闸门全在 persistence，fetcher 不做日期策略 | pool_daily "日期策略集中一处" 先例；fetcher 只按 date==today 选 URL（传输层事实） |
 | D8 | 日历冷态：暖化失败 → 503，不放行上游判定 | pool_daily 的空日历默认（当非 volatile 继续）是**写侧**安全选择；ticks 的 `non_trading_day` 是**读侧事实声明**，放行会让真周末变 503 上游故障、日历故障与上游故障不可区分——503 带 "trade calendar unavailable" 是唯一诚实出口（评审 P1-5 建议"暖化或显式 unavailable"，取后者并前置一次暖化） |
-| D9 | `source` 三态：fetch leg 恒署 `"zhitu"`（含空日）、DB 命中 `"persistence"`、闸门态 `null` | manager 空链返回 `([], "")`（L436-441），tuple source 不可消费；闸门态无任何 serving fetcher，归 CLAUDE.md Source Tracking 第三类"缺失"，比伪造署名诚实（评审 P1-1） |
+| D9 | `source` 三态：fetch leg 署 `"ZhituFetcher"`（tuple 值优先、空日回退同名常量）、DB 命中 `"persistence"`、闸门态 `null` | manager 空链返回 `([], "")`（L436-441），tuple 空串需回退；大小写遵循 `/stocks/*` 家族 CamelCase 惯例（source-tracking.md 2026-10-08 注——实现期核对后修正了本 spec 初稿的小写 `"zhitu"`）；闸门态无任何 serving fetcher，归第三类"缺失"，比伪造署名诚实（评审 P1-1） |
 
 ## 12. 明确不做（YAGNI）
 
@@ -294,8 +294,8 @@ Fixture 一律**镜像 §2 实测 payload**（字段名、顺序、GBK 错误 en
 - `zhitu_fetcher.py` module docstring：4 端点、单位、限频、GBK-error、实测顺序事实；
 - `docs/api-reference.md`：新端点节（三态语义表 + payload 体积提示：单日 ~4400 行 /
   ~350KB，agent 应逐日拉取而非多日扇出）；
-- `docs/source-tracking.md`：`/stocks/{code}/ticks` 行（`zhitu` / `persistence` /
-  闸门态 `null`——归"无单一 serving fetcher"第三类，同 `/agent/*` 约定）；
+- `docs/source-tracking.md`：`/stocks/{code}/ticks` 行（`ZhituFetcher` /
+  `persistence` / 闸门态 `null`——归"无单一 serving fetcher"第三类，同 `/agent/*` 约定）；
 - `.env.example`：`CACHE_TTL_STOCK_TICKS`；
 - `CLAUDE.md`：fetcher overview 表 Zhitu 行 capabilities 追加 `STOCK_TICK`、
   API→Capability 路由表加行、Standardized Data Schema 加三态语义要点。

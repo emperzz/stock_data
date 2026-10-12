@@ -1051,6 +1051,54 @@ The `/quote` endpoint now returns enhanced valuation fields:
 
 ---
 
+### Tick Trades (逐笔成交)
+
+```bash
+GET /api/v1/stocks/{code}/ticks[?date=YYYY-MM-DD]
+```
+
+`date` 缺省 = ≤today 的最近交易日。历史交易日返回即本地快照化保存，同日重复请求不再回源。
+
+**Response (`data_status: "ok"`):**
+```json
+{
+  "stock_code": "600519",
+  "name": "贵州茅台",
+  "date": "2026-10-09",
+  "data_status": "ok",
+  "data_available_from": null,
+  "finalized": true,
+  "volume_unit": "share",
+  "ticks": [
+    {"time": "09:15:03", "price": 9.7, "volume": 18100, "side": "neutral"},
+    {"time": "15:00:00", "price": 9.67, "volume": 668800, "side": "sell"}
+  ],
+  "source": "ZhituFetcher"
+}
+```
+
+字段契约：
+
+- `ticks` 按 `time` 全日**升序**；3 秒快照聚合行（非委托级逐笔），`side` ∈
+  `buy|sell|neutral`（外/内盘归责），`volume` 单位**股**。存在 15:00 之后的行
+  （盘后固定价格交易时段），原样保留。
+- `finalized`：`true`=历史日（上游已定稿，本地不再变化）；`false`=当天 leg
+  （盘中约每 60 分钟更新一批，收盘后定稿）；`null`=下方两个闸门状态。
+- `source`：`"ZhituFetcher"`（实时拉取，含停牌空日）/ `"persistence"`
+  （历史日本地命中）/ `null`（闸门态）。
+- **三态语义不可混**：
+
+| `data_status` | 含义 | `ticks` | `data_available_from` |
+|---|---|---|---|
+| `ok` + 空 ticks | 停牌整日无成交（真事实） | `[]` | null |
+| `non_trading_day` | 该日未开盘（真事实） | `[]` | null |
+| `before_archive` | 早于上游归档起点 **2026-08-13**——无数据 ≠ 零成交 | `[]` | `"2026-08-13"` |
+
+- 400：`date` 缺失格式/晚于今天、非 A 股代码（HK/US）、指数代码、不在股票列表。
+- 体积提示：全日约 3000-5000 笔（~350 KB），请按日取数，勿一次扇出多日。
+
+---
+
 ### Margin Trading (融资融券)
 
 ```bash
