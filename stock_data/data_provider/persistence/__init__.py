@@ -11,7 +11,7 @@ Public top-level API (called by server.py lifespan):
 The `STOCK_DB_INIT` env var on server startup decides which one runs.
 """
 
-from . import board, board_csv, pool_daily, stock_list, trade_calendar
+from . import board, board_csv, pool_daily, stock_list, tick_daily, trade_calendar
 
 # board CRUD
 from .board import (
@@ -57,6 +57,7 @@ __all__ = [
     "board_csv",
     "pool_daily",
     "stock_list",
+    "tick_daily",
     "trade_calendar",
     # Db helpers
     "get_connection",
@@ -100,6 +101,7 @@ def init_schema() -> None:
     board.init_schema()
     trade_calendar.init_schema()
     pool_daily.init_schema()
+    tick_daily.init_schema()
 
 
 def reset_all() -> None:
@@ -132,6 +134,6 @@ def reset_all() -> None:
     # Clear each submodule's init-schema guard so init_schema() below
     # actually re-runs the DDL (otherwise the dropped tables won't be
     # recreated).
-    for submodule in (stock_list, board, trade_calendar, pool_daily):
+    for submodule in (stock_list, board, trade_calendar, pool_daily, tick_daily):
         submodule._schema_initialized_paths.clear()
     init_schema()

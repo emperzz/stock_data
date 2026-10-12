@@ -148,12 +148,13 @@ def tmp_db(tmp_path, monkeypatch):
         db,
         pool_daily,
         stock_list,
+        tick_daily,
         trade_calendar,
     )
 
     monkeypatch.setattr(db, "_db_path", None)
     monkeypatch.setenv("STOCK_CACHE_DB_PATH", str(tmp_path / "test.db"))
-    for mod in (board, pool_daily, stock_list, trade_calendar):
+    for mod in (board, pool_daily, stock_list, tick_daily, trade_calendar):
         monkeypatch.setattr(mod, "_schema_initialized_paths", set())
         # Create the tables eagerly: read helpers like
         # ``stock_list._get_stock_name_from_db`` call ``get_connection()``

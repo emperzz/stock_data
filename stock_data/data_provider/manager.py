@@ -1440,6 +1440,16 @@ class DataFetcherManager:
     def get_dividend(self, code: str, page_size: int = 20) -> tuple[list[dict], str]:
         return self._route_cap(DataCapability.DIVIDEND, "get_dividend", code, page_size)
 
+    def get_tick_trades(self, code: str, trade_date: str) -> tuple[list[dict], str]:
+        """One day of 逐笔成交 (spec 2026-10-12). Zhitu is the only provider.
+
+        ``empty_is_failure`` stays OFF deliberately: an empty list is the
+        legitimate 停牌 all-day no-trade fact (manager's ``([], "")`` success
+        path), NOT a soft failure — enabling it would turn a true empty day
+        into a 503 for the single-provider chain.
+        """
+        return self._route_cap(DataCapability.STOCK_TICK, "get_tick_trades", code, trade_date)
+
     def get_stock_info(self, code: str) -> tuple[dict, str]:
         """拉取公司画像 (A 股). Failover: Zhitu (P5) → Myquant (P9).
 
