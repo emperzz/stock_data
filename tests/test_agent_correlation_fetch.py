@@ -122,6 +122,27 @@ def test_fetch_board_series_returns_close_series(monkeypatch, mock_manager):
     assert called["frequency"] == "d"
 
 
+def test_ths_minute_fetch_requests_enough_bars_for_the_date_window(monkeypatch, mock_manager):
+    def board_history(**kwargs):
+        rows = [
+            {"date": "2026-01-06 14:55", "close": 1000.0},
+            {"date": "2026-01-06 15:00", "close": 1010.0},
+        ]
+        rows += [
+            {"date": str(t), "close": 1020.0}
+            for t in pd.date_range("2026-01-07 09:35", periods=30, freq="5min")
+        ]
+        return rows[-kwargs["days"] :], "ths"
+
+    mock_manager.get_board_history.side_effect = board_history
+    _patch_manager(monkeypatch, mock_manager)
+
+    bars, _, error = ac._fetch_board_series("885595", "ths", START, END, frequency="5m")
+
+    assert error is None
+    assert bars.index.min() == pd.Timestamp("2026-01-06 14:55")
+
+
 def test_fetch_board_series_returns_empty_when_no_date_column(monkeypatch, mock_manager):
     # Rows missing the date column must not fall back to df.columns[0]
     # (e.g. "close" as index) — that would fabricate a garbage series.

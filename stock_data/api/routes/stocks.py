@@ -12,11 +12,11 @@ from datetime import date as _date
 from datetime import datetime, timedelta
 from datetime import time as dt_time
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Path, Query, Request
 
 from ...data_provider.persistence import stock_list, tick_daily, trade_calendar
+from ...data_provider.utils.market_time import SHANGHAI_TZ as _CST
 from ...data_provider.utils.normalize import code_to_exchange, market_tag, normalize_stock_code
 from ..cache import (
     cache_endpoint,
@@ -193,7 +193,6 @@ def list_stocks(
         return _list_stocks_metadata_only(market, manager, offset, limit)
 
 
-_CST = ZoneInfo("Asia/Shanghai")
 _MORNING_CLOSE = dt_time(11, 30)
 _AFTERNOON_CLOSE = dt_time(15, 0)
 _MORNING_OPEN = dt_time(9, 15)
@@ -792,11 +791,6 @@ def get_dividend(
     capabilities=["STOCK_TICK"],
 )
 @map_errors
-@cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_ticks_cache(),
-    key_builder=lambda stock_code, date: make_ticks_cache_key(stock_code, date),
-    hit_label="ticks",
-)
 def get_tick_trades(
     stock_code: str = Path(max_length=20),
     date: str = Query(
@@ -813,17 +807,21 @@ def get_tick_trades(
     ZhituFetcher; empty ticks with status ``ok`` is the legitimate 停牌
     fact, distinct from the two gate statuses (spec §4.2 three-state rule).
     """
-    manager = get_manager()
-    _require_csi_stock_code(stock_code, manager, kind="tick", endpoint_kind="ticks")
-
+    today_str = datetime.now(_CST).date().isoformat()
     qdate = _fin_query_date(date, "date") if date else None
-    today_str = _date.today().strftime("%Y-%m-%d")
     if qdate is not None and qdate > today_str:
         raise ValueError(f"date must not be later than today ({today_str})")
 
-    res = tick_daily.get_ticks(stock_code, qdate, manager)
+    cache_key = make_ticks_cache_key(stock_code, qdate, today_str)
+    cached = cached_lookup(get_ticks_cache, cache_key, "ticks")
+    if cached is not None:
+        return cached
+
+    manager = get_manager()
+    _require_csi_stock_code(stock_code, manager, kind="tick", endpoint_kind="ticks")
+    res = tick_daily.get_ticks(stock_code, qdate, manager, market_date=today_str)
     name = stock_list.get_stock_name(normalize_stock_code(stock_code), manager=manager) or None
-    return TickTradesResponse(
+    response = TickTradesResponse(
         stock_code=normalize_stock_code(stock_code),
         name=name,
         date=res.date,
@@ -836,6 +834,8 @@ def get_tick_trades(
         ticks=[TickTrade(**t) for t in res.ticks],
         source=res.source,
     )
+    cached_store(get_ticks_cache, cache_key, response)
+    return response
 
 
 # ============================================================================

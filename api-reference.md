@@ -1057,7 +1057,8 @@ The `/quote` endpoint now returns enhanced valuation fields:
 GET /api/v1/stocks/{code}/ticks[?date=YYYY-MM-DD]
 ```
 
-`date` 接受 `YYYY-MM-DD` 或 `YYYYMMDD`（响应 `date` 恒 `YYYY-MM-DD`）；缺省 = ≤today 的最近交易日。历史交易日返回即本地快照化保存，同日重复请求不再回源。
+`date` 接受 `YYYY-MM-DD` 或 `YYYYMMDD`，响应统一使用 `YYYY-MM-DD`。
+省略时取北京时间当天或之前的最近交易日。历史交易日首次获取后保存为本地快照。
 
 **Response (`data_status: "ok"`):**
 ```json
@@ -1094,7 +1095,8 @@ GET /api/v1/stocks/{code}/ticks[?date=YYYY-MM-DD]
 | `non_trading_day` | 该日未开盘（真事实） | `[]` | null |
 | `before_archive` | 早于上游归档起点 **2026-08-13**——无数据 ≠ 零成交 | `[]` | `"2026-08-13"` |
 
-- 400：`date` 缺失格式/晚于今天、非 A 股代码（HK/US）、指数代码、不在股票列表。
+- 400：`date` 格式错误或晚于北京时间当天，或股票代码无效。
+- 503：刷新后日历仍无法确认查询日期，或逐笔成交上游不可用。
 - 体积提示：全日约 3000-5000 笔（~350 KB），请按日取数，勿一次扇出多日。
 
 ---
@@ -2823,7 +2825,7 @@ for the full design rationale and unit policy.
 
 Cross-asset (stocks + boards, A-share only) pairwise correlation
 matrix. Returns symmetric NxN Pearson + Spearman matrices (N = 2..10,
-2 ≤ N ≤ 10) on the same inner-joined date alignment. Use case: "which
+2 ≤ N ≤ 10) using bars shared by every asset. Use case: "which
 boards track the same as my watchlist" or "how tightly does `885595`
 track `600519` over 90 d".
 
@@ -2967,11 +2969,9 @@ remaining continue. The route never aborts the whole response on a
 single failure (unless fewer than 2 survive, which becomes the
 `insufficient_assets` 422 above).
 
-**Alignment internals** (for debugging): the route normalizes each
-series index (drop time-of-day, sort, dedupe duplicate dates — some
-upstream bar series can carry two rows on one date, e.g. suspend/resume
-or a merged today bar; `pd.concat` would otherwise raise on the
-re-index). Inner-join keeps only dates present in **every** series, then
+**Alignment internals**. Daily, weekly, and monthly bars are aligned by date.
+Minute bars are aligned by their Shanghai-market closing timestamps. Each series is sorted and
+deduplicated before the inner join, which keeps the bars present in **every** series. Then
 `pct_change(fill_method=None)` per column drops the first row. The
 final matrix uses `len(returns)` rows; `common_bars` reports the
 pre-pct-change size. `np.corrcoef` handles zero-variance columns (NaN

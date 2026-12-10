@@ -104,7 +104,7 @@ class AkshareFetcher(BaseFetcher):
 
         Args:
             stock_code: Stock code
-            start_date: Start date (YYYY-MM-DD); for minute freq, this is also the date
+            start_date: Start date (YYYY-MM-DD)
             end_date: End date (YYYY-MM-DD)
             frequency: K-line frequency - 'd'=日线, 'w'=周线, 'm'=月线,
                        '1'/'5'/'15'/'30'/'60'=分钟线 (A-share stocks & CSI indices only)
@@ -146,12 +146,8 @@ class AkshareFetcher(BaseFetcher):
                     raise DataFetchError(
                         f"Akshare does not support minute frequency for {index_type} index {stock_code}"
                     )
-                # For minute data, start_date/end_date refer to a single trading day
-                # (the EM endpoints can't return long history). Use start_date as the
-                # trading day and the full trading session 09:30-15:00.
-                trade_day = start_date
-                start_dt = f"{trade_day} 09:30:00"
-                end_dt = f"{trade_day} 15:00:00"
+                start_dt = f"{start_date} 09:30:00"
+                end_dt = f"{end_date} 15:00:00"
                 if is_index:
                     df = ak.index_zh_a_hist_min_em(
                         symbol=code, period=frequency, start_date=start_dt, end_date=end_dt
@@ -166,7 +162,7 @@ class AkshareFetcher(BaseFetcher):
                     )
                 if df is None or df.empty:
                     raise DataFetchError(f"Akshare returned no minute data for {stock_code}")
-                return self._normalize_intraday_minute(df, stock_code)
+                return df
 
             # ----- Daily/weekly/monthly branch -----
             if is_index and index_type == "us":
@@ -215,16 +211,6 @@ class AkshareFetcher(BaseFetcher):
         except Exception as e:
             raise DataFetchError(f"AkshareFetcher fetch failed: {e}") from e
 
-    def _normalize_intraday_minute(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
-        """Normalize raw minute DataFrame (from stock_zh_a_hist_min_em /
-        index_zh_a_hist_min_em) to the standard intraday columns.
-
-        Thin wrapper over ``index_norm.normalize_intraday_df`` — kept as
-        an instance method so the call site in ``_fetch_raw_data`` reads
-        the same as the ``get_intraday_data`` path.
-        """
-        return normalize_intraday_df(df)
-
     def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
         """Normalize Akshare data to standard columns.
 
@@ -237,6 +223,7 @@ class AkshareFetcher(BaseFetcher):
             stock_code,
             {
                 "日期": "date",
+                "时间": "date",
                 "开盘": "open",
                 "收盘": "close",
                 "最高": "high",

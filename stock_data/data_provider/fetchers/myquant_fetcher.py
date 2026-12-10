@@ -20,7 +20,7 @@ Implementation notes (not in CLAUDE.md — these are fetcher-internal quirks):
 - ``current_price`` returns price only; all other fields stay ``None`` when
   we can't fill them from elsewhere.
 - ``pct_chg`` is not provided by myquant; we derive it in ``_normalize_data``
-  as ``close_t / close_{t-1} - 1`` after sorting by ``bob`` (matching the
+  as ``close_t / close_{t-1} - 1`` after sorting by bar time (matching the
   Baostock/Akshare/Tushare convention — not close/open).
 - ``get_all_stocks`` runs ``is_a_share_stock_code`` defensively, so even if
   myquant widens ``sec_type1=1010`` we don't pollute the cache with
@@ -60,6 +60,7 @@ from ..base import (
 )
 from ..core.types import RealtimeSource, UnifiedRealtimeQuote, safe_float
 from ..utils.code_converter import to_myquant_format, to_myquant_index_format
+from ..utils.market_time import SHANGHAI_TZ
 from ..utils.normalize import is_a_share_stock_code
 # isort: on
 
@@ -269,6 +270,11 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
             )
             if df is None or df.empty:
                 raise DataFetchError(f"Myquant returned empty for {stock_code}")
+            if frequency != "d" and "eob" in df.columns:
+                close_time = pd.to_datetime(df["eob"])
+                if close_time.dt.tz is not None:
+                    close_time = close_time.dt.tz_convert(SHANGHAI_TZ).dt.tz_localize(None)
+                df = df.assign(date=close_time)
             return df
         except DataFetchError:
             raise
@@ -279,7 +285,8 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
         """Normalize myquant history output to STANDARD_COLUMNS.
 
         myquant returns: symbol, frequency, open, close, high, low, amount, volume, bob, eob.
-        - 'bob' (begin of bar) is the time anchor → renamed to 'date'
+        - Intraday rows use the closing timestamp set by ``_fetch_raw_data``.
+          Daily data and payloads without ``eob`` use ``bob``.
         - 'pct_chg' is NOT provided by myquant → derived from previous row's close:
               pct_chg[t] = (close[t] / close[t-1] - 1) * 100
           matching the standard convention used by Baostock/Akshare/Tushare
@@ -288,7 +295,7 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
         - Other STANDARD_COLUMNS already match the source naming.
         """
         df = df.copy()
-        if "bob" in df.columns:
+        if "date" not in df.columns and "bob" in df.columns:
             df = df.rename(columns={"bob": "date"})
 
         if "pct_chg" not in df.columns and "close" in df.columns:

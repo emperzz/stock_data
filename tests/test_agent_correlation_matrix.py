@@ -4,12 +4,15 @@ These cover the 10-case test list from
 docs/superpowers/specs/2026-08-12-correlation-matrix-design.md §6.
 """
 
+import asyncio
+from threading import Event
 from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from stock_data.api.routes import agent_correlation as ac
 from stock_data.server import app
@@ -66,6 +69,58 @@ def _patch_manager(monkeypatch, mgr):
     # Patch the route module's `get_manager` symbol — the fetcher helpers
     # and the route handler both call it.
     monkeypatch.setattr(ac, "get_manager", lambda: mgr)
+
+
+def test_minute_correlation_uses_shared_intraday_bars(monkeypatch):
+    timestamps = pd.date_range("2026-04-01 09:35", periods=5, freq="5min")
+    utc_timestamps = timestamps.tz_localize("Asia/Shanghai").tz_convert("UTC")
+    stocks = pd.DataFrame({"date": utc_timestamps, "close": [100, 105, 103, 108, 104]})
+    boards = [
+        {"date": str(t), "close": 2 * p} for t, p in zip(timestamps, stocks.close, strict=True)
+    ]
+
+    def stock_history(**kwargs):
+        assert kwargs["frequency"] == "5"
+        return stocks, "test"
+
+    mgr = _mgr_stub(board_rows={("885595", "ths"): boards}, stock_side_effect=stock_history)
+    _patch_manager(monkeypatch, mgr)
+    response = client.post(
+        "/api/v1/agent/correlation/matrix",
+        json={"stocks": ["600519"], "boards": ["885595"], "frequency": "5m", "days": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["alignment"]["common_bars"] == 3
+    assert result["matrices"]["pearson"][0][1] == 1.0
+
+
+async def test_waiting_for_upstream_does_not_block_other_routes(monkeypatch):
+    release_fetch = Event()
+    close = pd.DataFrame({"date": pd.date_range("2026-04-01", periods=3), "close": [10, 12, 11]})
+    loop = asyncio.get_running_loop()
+    fetch_started = asyncio.Event()
+
+    def stock_history(**kwargs):
+        loop.call_soon_threadsafe(fetch_started.set)
+        if not release_fetch.wait(timeout=2):
+            raise RuntimeError("upstream was not released by the concurrent request")
+        return close, "test"
+
+    _patch_manager(monkeypatch, _mgr_stub(stock_side_effect=stock_history))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        matrix = asyncio.create_task(
+            http.post("/api/v1/agent/correlation/matrix", json={"stocks": ["600519", "000001"]})
+        )
+        try:
+            await asyncio.wait_for(fetch_started.wait(), timeout=2)
+            assert (await http.get("/control/config")).status_code == 200
+            assert not matrix.done()
+        finally:
+            release_fetch.set()
+            result = await matrix
+        assert result.status_code == 200, result.text
 
 
 def test_mixed_stock_board_pearson_diagonal_one(monkeypatch):

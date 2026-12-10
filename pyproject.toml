@@ -52,15 +52,8 @@ zzshare = ["zzshare>=0.4.12,<0.5"]   # PyPI package `zzshare`; `DataApi` lives a
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-# ThsFetcher vendor — ths.js (the JS obfuscator that mints the v= cookie)
-# lives next to its consumer so the fetcher doesn't reach into a peer
-# fetcher's package data. force-include is the hatch idiom for shipping
-# non-Python files in a sub-package directory.
-[tool.hatch.build.targets.wheel.force-include]
-"stock_data/data_provider/fetchers/ths_assets" = "stock_data/data_provider/fetchers/ths_assets"
-# Mirror under sdist so `pip install *.tar.gz` and conda-forge builds also
-# bundle ths.js. Without this the wheel ships it but the sdist doesn't,
-# leaving installs that 503 on first board-history call.
+# The wheel already discovers ths_assets inside the stock_data package.
+# Explicitly include the vendored JavaScript in source distributions.
 [tool.hatch.build.targets.sdist.force-include]
 "stock_data/data_provider/fetchers/ths_assets" = "stock_data/data_provider/fetchers/ths_assets"
 # Note: __pycache__/ exclusion needs `[tool.hatch.build.targets.wheel]`

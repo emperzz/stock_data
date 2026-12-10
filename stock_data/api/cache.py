@@ -357,14 +357,11 @@ def make_dividend_cache_key(stock_code: str, page_size: int) -> str:
     return f"div:{stock_code}:{page_size}"
 
 
-def make_ticks_cache_key(stock_code: str, date: str) -> str:
-    """Key for GET /stocks/{code}/ticks. Never raises (key_builder runs
-    before handler validation): SH600519 and 600519 share one slot, and
-    20260101 / 2026-01-01 share one slot via _fin_key_date; garbage dates
-    fall through verbatim and simply never get stored (the handler 400s)."""
+def make_ticks_cache_key(stock_code: str, date: str | None, market_date: str = "") -> str:
+    """Keep responses for different market days in separate cache entries."""
     from stock_data.data_provider.utils.normalize import normalize_stock_code
 
-    return f"ticks:{normalize_stock_code(stock_code)}:{_fin_key_date(date)}"
+    return f"ticks:{normalize_stock_code(stock_code)}:{market_date}:{_fin_key_date(date)}"
 
 
 def make_fund_flow_cache_key(stock_code: str) -> str:

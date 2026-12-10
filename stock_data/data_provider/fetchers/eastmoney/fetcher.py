@@ -34,6 +34,7 @@ from typing import Any
 from curl_cffi import requests as cffi_requests
 
 from ...base import BaseFetcher, DataCapability, DataFetchError
+from ...constants import A_SHARE_SESSION_MINUTES
 from ...core.types import safe_float, safe_int
 from ...utils.code_converter import to_eastmoney_secid
 from ...utils.normalize import code_to_exchange, normalize_stock_code
@@ -334,10 +335,8 @@ class EastMoneyFetcher(NewsMixin, BoardsMixin, BaseFetcher):
                 auto-escalating klt from daily→weekly→monthly when
                 ``lmt`` ≥ 1000. When both ``start_date`` and ``end_date``
                 are given, the date range width (in days) wins over
-                ``days`` — effective_lmt = max(days, (end-start)+1) so
-                caller-side bounds actually translate to the upstream
-                request rather than getting silently capped by an
-                unrelated ``days`` value.
+                ``days``. For minute bars, convert the range to an upper
+                bound on the number of bars across those sessions.
             start_date: ``YYYY-MM-DD`` — inclusive lower bound (applied
                 post-fetch).
             end_date: ``YYYY-MM-DD`` — inclusive upper bound (applied
@@ -396,7 +395,9 @@ class EastMoneyFetcher(NewsMixin, BoardsMixin, BaseFetcher):
         #   lmt ≥ 1000 → klt forced to 102 (weekly)
         #   lmt ≥ 5000 → klt forced to 103 (monthly)
         range_days = EastMoneyFetcher._board_history_range_days(start_date, end_date)
-        effective_lmt = max(days_int, range_days) if range_days else days_int
+        intraday = freq_key not in ("d", "w", "m")
+        bars_per_day = A_SHARE_SESSION_MINUTES // klt if intraday else 1
+        effective_lmt = max(days_int, range_days * bars_per_day)
         lmt = max(1, min(effective_lmt, 800))
 
         params: dict[str, str] = {
@@ -405,7 +406,7 @@ class EastMoneyFetcher(NewsMixin, BoardsMixin, BaseFetcher):
             "fields2": ENDPOINTS.BOARD_KLINE["fields2"],
             "klt": str(klt),
             "fqt": "1",
-            "end": "20500101",  # far-future → upstream returns last `lmt` bars
+            "end": end_date.replace("-", "").strip() if intraday and end_date else "20500101",
             "lmt": str(lmt),
             "ut": ENDPOINTS.BOARD_KLINE["ut"],
         }
@@ -435,9 +436,9 @@ class EastMoneyFetcher(NewsMixin, BoardsMixin, BaseFetcher):
 
         # Date-range filter — start_date/end_date win over days (matches zzshare's contract).
         if start_date:
-            rows = [r for r in rows if r["date"] >= start_date]
+            rows = [r for r in rows if r["date"][:10] >= start_date]
         if end_date:
-            rows = [r for r in rows if r["date"] <= end_date]
+            rows = [r for r in rows if r["date"][:10] <= end_date]
 
         return rows
 

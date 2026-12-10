@@ -121,6 +121,24 @@ class TestGetBoardHistoryLmt:
         f.get_board_history("BK0996", frequency="d", days=60)
         assert cap["params"]["lmt"] == "60"
 
+    def test_minute_range_includes_its_last_session(self):
+        f = _make_fetcher()
+        timestamps = [
+            "2025-06-27 15:00",
+            "2025-06-30 09:35",
+            "2025-07-01 15:00",
+            "2025-07-02 09:35",
+        ]
+        cap = _stub_session(f, [f"{day},1,2,3,4,5,6,7,8,9,10" for day in timestamps])
+
+        rows = f.get_board_history(
+            "BK0996", frequency="5m", days=2, start_date="2025-06-30", end_date="2025-07-01"
+        )
+
+        assert [r["date"] for r in rows] == timestamps[1:3]
+        assert cap["params"]["lmt"] == "96"
+        assert cap["params"]["end"] == "20250701"
+
     def test_lmt_follows_date_range_when_wider_than_days(self):
         f = _make_fetcher()
         cap = _stub_session(f, [])

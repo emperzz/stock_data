@@ -8,6 +8,7 @@ today 固定 2026-10-12（周一，归档内）；2026-10-09 历史交易日；
 """
 
 from datetime import date as _real_date
+from datetime import datetime, timezone
 
 import pytest
 
@@ -15,7 +16,7 @@ from stock_data.api import cache as api_cache
 from stock_data.api.cache import get_ticks_cache
 from stock_data.api.routes import stocks as stocks_mod
 from stock_data.data_provider.base import DataFetchError
-from stock_data.data_provider.persistence import stock_list, tick_daily, trade_calendar
+from stock_data.data_provider.persistence import stock_list, trade_calendar
 
 TODAY = "2026-10-12"
 HIST = "2026-10-09"
@@ -36,13 +37,19 @@ class _FakeDate:
         return _real_date(2026, 10, 12)
 
 
+class _FakeDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 10, 12, 5, tzinfo=timezone.utc).astimezone(tz)
+
+
 class _StubManager:
     def __init__(self, rows=_TICKS, raises=False):
         self._rows = rows
         self._raises = raises
         self.tick_calls = []
 
-    def get_tick_trades(self, code, trade_date):
+    def get_tick_trades(self, code, trade_date, market_date):
         self.tick_calls.append((code, trade_date))
         if self._raises:
             raise DataFetchError("upstream down")
@@ -68,8 +75,8 @@ def wired(tmp_db, monkeypatch):
             {"code": "920000", "name": "艾可蓝"},
         ],
     )
-    monkeypatch.setattr(tick_daily, "date", _FakeDate)
     monkeypatch.setattr(stocks_mod, "_date", _FakeDate)
+    monkeypatch.setattr(stocks_mod, "datetime", _FakeDateTime)
     stub = _StubManager()
     monkeypatch.setattr(stocks_mod, "get_manager", lambda: stub)
     get_ticks_cache().clear()
@@ -80,6 +87,25 @@ def wired(tmp_db, monkeypatch):
 def _url(code="600519", date=None):
     u = f"/api/v1/stocks/{code}/ticks"
     return f"{u}?date={date}" if date else u
+
+
+def test_market_day_rolls_over_on_utc_host(client, wired, monkeypatch):
+    next_session = "2026-10-13"
+    trade_calendar.update_cached_calendar([*_CAL_DAYS, next_session])
+    assert client.get(_url()).json()["date"] == TODAY
+    assert client.get(_url(date=TODAY)).json()["finalized"] is False
+
+    # The host date is still Monday. Shanghai has moved on to Tuesday.
+    instant = datetime(2026, 10, 12, 16, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(_FakeDateTime, "now", lambda tz=None: instant.astimezone(tz))
+
+    response = client.get(_url(date=next_session))
+    assert response.status_code == 200, response.text
+    assert response.json()["finalized"] is False
+    assert client.get(_url()).json()["date"] == next_session
+    history = client.get(_url(date=TODAY)).json()
+    assert history["date"] == TODAY and history["finalized"] is True
+    assert wired.tick_calls[-1] == ("600519", TODAY)
 
 
 class TestOkStates:

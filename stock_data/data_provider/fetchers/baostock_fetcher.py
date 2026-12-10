@@ -6,6 +6,7 @@ Free data source, no API token required.
 
 import logging
 import os
+from contextlib import suppress
 from datetime import datetime
 
 import pandas as pd
@@ -91,7 +92,7 @@ class BaostockFetcher(SDKFetcherMixin, BaseFetcher):
     # — keeping them at module-internal scope so the self-heal retry
     # path on line ~189 stays in sync with the primary call.
     _KLINE_FIELDS_DAILY: str = "date,open,high,low,close,volume,amount,pctChg"
-    _KLINE_FIELDS_MINUTE: str = "date,open,high,low,close,volume,amount"
+    _KLINE_FIELDS_MINUTE: str = "date,time,open,high,low,close,volume,amount"
     _MINUTE_FREQUENCIES: frozenset[str] = frozenset({"5", "15", "30", "60"})
 
     def _kline_fields(self, frequency: str) -> str:
@@ -205,10 +206,8 @@ class BaostockFetcher(SDKFetcherMixin, BaseFetcher):
 
                     old_sock = getattr(_bs_conx, "default_socket", None)
                     if old_sock is not None:
-                        try:
+                        with suppress(Exception):
                             old_sock.close()
-                        except Exception:
-                            pass
                     _bs_sock.SocketUtil().connect()  # overwrites default_socket
                     rs = bs.query_history_k_data_plus(
                         bs_code,
@@ -253,6 +252,9 @@ class BaostockFetcher(SDKFetcherMixin, BaseFetcher):
 
     def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
         """Normalize Baostock data to standard columns."""
+        if "time" in df.columns:
+            timestamps = pd.to_datetime(df["time"], format="%Y%m%d%H%M%S%f", errors="coerce")
+            df = df.assign(date=timestamps).dropna(subset=["date"])
         return self._normalize_dataframe(df, stock_code, {"pctChg": "pct_chg"})
 
     def get_realtime_quote(self, stock_code: str) -> UnifiedRealtimeQuote | None:

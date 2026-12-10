@@ -7,6 +7,7 @@ catch a mis-split artifact.
 
 from __future__ import annotations
 
+from csv import DictReader
 from pathlib import Path
 
 import pytest
@@ -183,15 +184,14 @@ class TestInvariants:
         )
         assert n == 115081, n
 
-    def test_no_ths_membership_rows_from_the_seed(self, seeded_db):
-        """The legacy file was zzshare data end to end; seeding any of it as
-        ths is exactly the mislabelling this split removes."""
-        n = (
-            board_mod.get_connection()
-            .execute("SELECT COUNT(*) n FROM stock_board_membership WHERE source='ths'")
-            .fetchone()["n"]
+    def test_ths_membership_rows_match_the_ths_seed(self, seeded_db):
+        """Any rows from the legacy Zzshare seed mislabeled as THS break this invariant."""
+        with (BACKUP / "stock_board_membership_ths.csv").open(encoding="utf-8-sig", newline="") as f:
+            expected = {(row["board_code"], row["stock_code"]) for row in DictReader(f)}
+        rows = board_mod.get_connection().execute(
+            "SELECT board_code, stock_code FROM stock_board_membership WHERE source='ths'"
         )
-        assert n == 0, n
+        assert {tuple(row) for row in rows} == expected
 
 
 class TestOmittedSourceAggregate:

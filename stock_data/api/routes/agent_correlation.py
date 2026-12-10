@@ -14,13 +14,14 @@ from fastapi.responses import PlainTextResponse, Response
 
 from stock_data.api.endpoint_meta import endpoint_meta
 from stock_data.api.routes.errors import map_errors
-from stock_data.api.routes.helpers import get_manager
+from stock_data.api.routes.helpers import _period_to_freq, get_manager
 from stock_data.api.schemas import (
     CorrelationMatrixRequest,
     CorrelationMatrixResponse,
 )
 from stock_data.data_provider.base import DataFetchError
-from stock_data.data_provider.constants import BOARD_KLINE_FREQ_BY_SOURCE
+from stock_data.data_provider.constants import A_SHARE_SESSION_MINUTES, BOARD_KLINE_FREQ_BY_SOURCE
+from stock_data.data_provider.utils.market_time import SHANGHAI_TZ
 from stock_data.data_provider.utils.normalize import normalize_stock_code
 
 from ._router import router
@@ -31,11 +32,13 @@ from ._router import router
 def _align_series(
     series_by_label: dict[str, pd.Series],
     trailing_window: int | None = None,
+    *,
+    intraday: bool = False,
 ) -> tuple[pd.DataFrame, int, int]:
-    """Inner-join on date index, return aligned close DataFrame + stats.
+    """Inner-join on bar timestamps and return aligned closes and stats.
 
-    Each input series's index is normalized (drop time-of-day). Sorted ascending.
-    Inner-join retains only dates present in EVERY series. When
+    Daily and coarser series align by date. Intraday series keep the time of day.
+    The inner join retains only timestamps present in every series. When
     `trailing_window` is given, the joined result is trimmed to the LAST
     `trailing_window` rows (matches Vibe-Trading
     `correlation._rolling_correlation_matrix` at lines 168–169).
@@ -61,7 +64,10 @@ def _align_series(
             s = s.copy()
             s.index = pd.to_datetime(s.index)
         s = s.copy()
-        s.index = s.index.normalize()  # strip time-of-day (Vibe-Trading correlation.py:146)
+        if s.index.tz is not None:
+            s.index = s.index.tz_convert(SHANGHAI_TZ).tz_localize(None)
+        if not intraday:
+            s.index = s.index.normalize()
         s = s.sort_index()
         # Drop duplicate dates defensively — an upstream bar series can carry two
         # rows on one date (e.g. suspend/resume, a merged today bar); pd.concat
@@ -161,7 +167,7 @@ def _fetch_stock_series(
             stock_code=canonical,
             start_date=start_date,
             end_date=end_date,
-            frequency=frequency,
+            frequency=frequency if frequency in ("d", "w", "m") else _period_to_freq(frequency),
             asset="stock",  # disambiguate from CSI index codes (000001, 000300, etc.)
         )
         if df is None or df.empty or "close" not in df.columns:
@@ -176,7 +182,7 @@ def _fetch_stock_series(
             date_col = "date"
         else:
             return None, None, "empty"
-        s = df.set_index(pd.to_datetime(df[date_col]))["close"]
+        s = df.set_index(pd.to_datetime(df[date_col], format="mixed"))["close"]
         if s.isna().all():
             return None, None, "empty"
         if len(s) < 2:
@@ -199,6 +205,11 @@ def _fetch_board_series(
         # (default 30) would silently widen narrow windows. Passing the exact
         # window width pins the two terms to the same date.
         window_days = (pd.Timestamp(end_date) - pd.Timestamp(start_date)).days
+        if source == "ths" and frequency not in ("d", "w", "m"):
+            # THS interprets days as a bar count for minute queries. Allow for
+            # the whole window so today's board bars don't hide yesterday's overlap.
+            bars_per_day = A_SHARE_SESSION_MINUTES // int(_period_to_freq(frequency))
+            window_days = min((window_days + 1) * bars_per_day, 800)
         rows, _src = get_manager().get_board_history(
             board_code=board_code,
             source=source,
@@ -214,7 +225,7 @@ def _fetch_board_series(
             return None, None, "empty"
         if "date" not in df.columns:
             return None, None, "empty"
-        s = df.set_index(pd.to_datetime(df["date"]))["close"]
+        s = df.set_index(pd.to_datetime(df["date"], format="mixed"))["close"]
         if s.isna().all():
             return None, None, "empty"
         if len(s) < 2:
@@ -491,7 +502,7 @@ def render_correlation_matrix_as_md(resp: dict) -> str:
     ],
 )
 @map_errors
-async def post_correlation_matrix(
+def post_correlation_matrix(
     body: CorrelationMatrixRequest,
     format: str = Query(
         "json",
@@ -512,9 +523,9 @@ async def post_correlation_matrix(
     fetch_days = days + 1  # +1 buffer for pct_change 前置 bar
     # Convert calendar days to (start_date, end_date) for the new explicit-date
     # manager/fetcher contracts. Same buffer-day semantics; just date-form.
-    from datetime import date, timedelta
+    from datetime import datetime, timedelta
 
-    fetch_end = date.today()
+    fetch_end = datetime.now(SHANGHAI_TZ).date()
     fetch_start = fetch_end - timedelta(days=fetch_days)
     fetch_start_str = fetch_start.isoformat()
     fetch_end_str = fetch_end.isoformat()
@@ -588,6 +599,7 @@ async def post_correlation_matrix(
     aligned_df, common_bars, missing = _align_series(
         series_by_label,
         trailing_window=days + 1,  # ceiling for minute freq; no-op for d/w/m
+        intraday=frequency not in ("d", "w", "m"),
     )
     if aligned_df.empty or common_bars < 2:
         raise HTTPException(

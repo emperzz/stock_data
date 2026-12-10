@@ -23,6 +23,30 @@ class TestMyquantFetcherBasics:
         assert DataCapability.STOCK_INFO in caps  # NEW
 
 
+def test_minute_history_uses_the_bar_close_time(monkeypatch):
+    fetcher = MyquantFetcher()
+    monkeypatch.setattr(fetcher, "is_available", lambda: True)
+    bars = pd.DataFrame(
+        {
+            "bob": pd.to_datetime(["2026-08-31 01:30Z", "2026-08-31 01:35Z"]),
+            "eob": pd.to_datetime(["2026-08-31 01:35Z", "2026-08-31 01:40Z"]),
+            "open": [10, 11],
+            "high": [11, 12],
+            "low": [9, 10],
+            "close": [10, 11],
+            "volume": [100, 200],
+        }
+    )
+    monkeypatch.setattr("gm.api.history", lambda **kwargs: bars)
+
+    result = fetcher.get_kline_data("600519", "2026-08-31", "2026-08-31", "5", asset="stock")
+
+    assert result["date"].tolist() == [
+        pd.Timestamp("2026-08-31 09:35"),
+        pd.Timestamp("2026-08-31 09:40"),
+    ]
+
+
 class TestGetStockInfo:
     def setup_method(self):
         # Save class-level state for isolation

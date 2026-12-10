@@ -6,6 +6,7 @@ Tests verify code-converter delegation, basic metadata, and key edge
 cases without hitting upstream APIs.
 """
 
+import os
 from datetime import date
 from unittest.mock import patch
 
@@ -25,6 +26,28 @@ class TestAkshareFetcher:
         from stock_data.data_provider.fetchers.akshare import AkshareFetcher
 
         return AkshareFetcher()
+
+    def test_minute_history_keeps_timestamps_and_uses_the_requested_window(self, fetcher):
+        import pandas as pd
+
+        bars = pd.DataFrame(
+            {
+                "时间": ["2026-08-31 09:35:00", "2026-09-01 09:35:00"],
+                "开盘": [10, 11],
+                "最高": [11, 12],
+                "最低": [9, 10],
+                "收盘": [10, 11],
+                "成交量": [2, 3],
+            }
+        )
+        with patch("akshare.stock_zh_a_hist_min_em", return_value=bars) as history:
+            result = fetcher.get_kline_data(
+                "600519", "2026-08-31", "2026-09-01", "5", asset="stock"
+            )
+
+        assert result["date"].dt.strftime("%Y-%m-%d %H:%M:%S").tolist() == bars["时间"].tolist()
+        assert result["volume"].tolist() == [200, 300]
+        assert history.call_args.kwargs["end_date"] == "2026-09-01 15:00:00"
 
     def test_name_and_priority(self, fetcher):
         assert fetcher.name == "AkshareFetcher"
@@ -224,8 +247,7 @@ class TestZhituFetcher:
 
     def test_name_and_priority(self, fetcher):
         assert fetcher.name == "ZhituFetcher"
-        # Yielded P4 to Zzshare per commit e7f3b68 (Zhitu kept for paid/enhanced data only)
-        assert fetcher.priority == 5
+        assert fetcher.priority == int(os.getenv("ZHITU_PRIORITY", "5"))
 
     def test_supported_markets(self, fetcher):
         assert fetcher.supported_markets == {"csi"}

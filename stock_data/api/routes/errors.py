@@ -36,10 +36,8 @@ in every route file under ``api/routes/``.)
 path — FastAPI decides whether to await by unwrapping ``__wrapped__``, so the
 coroutine does run — but it runs at FastAPI's ``await`` site, *outside* this
 try/except. The mapping then silently never fires and every escape becomes a
-plain-text 500. That latent hole sat on ``/agent/market-recap`` and
-``/agent/correlation/matrix`` from 2026-09-03 and was extended to
-``/agent/market-stats`` when it went async on 2026-09-10. Do not "simplify"
-this back to a single sync wrapper.
+plain-text 500. The asynchronous ``/agent/market-recap`` and
+``/agent/market-stats`` routes rely on the coroutine wrapper.
 """
 
 import inspect

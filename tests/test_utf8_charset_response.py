@@ -21,6 +21,9 @@ default-response-class machinery, so if charset leaks out of K-line it
 will leak out of CLS too).
 """
 
+from types import SimpleNamespace
+
+import pandas as pd
 from fastapi.testclient import TestClient
 
 
@@ -41,19 +44,24 @@ def test_validation_error_422_serves_utf8_charset():
     assert "application/json" in ct.lower()
 
 
-def test_kline_serves_utf8_charset(tmp_db):
-    """K-line has no Chinese, but the framework default still applies.
-
-    If the default-response-class wiring ever regresses, this catches it
-    without needing CLS network access.
-
-    Needs ``tmp_db``: the route validates the code against the ``stock_list``
-    persistence layer, whose cold-cache auto-warm WRITES the stock list.
-    Without ``tmp_db`` that write lands in the real stock_cache.db."""
+def test_kline_serves_utf8_charset(tmp_db, monkeypatch):
+    """The K-line response uses the UTF-8 JSON response class."""
+    from stock_data.api.cache import get_kline_cache
+    from stock_data.api.routes import stocks
+    from stock_data.data_provider.persistence import stock_list
     from stock_data.server import app
+
+    stock_list.update_cached_stocks("csi", [{"code": "600519", "name": "贵州茅台"}])
+    bars = pd.DataFrame(
+        [{"date": "2026-09-08", "open": 8, "high": 10, "low": 7, "close": 9, "volume": 100}]
+    )
+    mgr = SimpleNamespace(get_kline_data=lambda code, **kwargs: (bars, "fixture"))
+    monkeypatch.setattr(stocks, "get_manager", lambda: mgr)
+    get_kline_cache("d").clear()
 
     client = TestClient(app)
     r = client.get("/api/v1/stocks/600519/kline?period=daily&start_date=2026-09-08")
+    get_kline_cache("d").clear()
     assert r.status_code == 200, r.text
     ct = r.headers.get("content-type", "")
     assert "charset=utf-8" in ct.lower(), f"missing charset=utf-8 in Content-Type: {ct!r}"

@@ -2,6 +2,7 @@
 Unit tests for ZhituFetcher.
 """
 
+import os
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -14,8 +15,8 @@ class TestZhituFetcherBasics:
     def test_name(self):
         assert ZhituFetcher().name == "ZhituFetcher"
 
-    def test_priority_default(self):
-        assert ZhituFetcher().priority == 5
+    def test_configured_priority(self):
+        assert ZhituFetcher().priority == int(os.getenv("ZHITU_PRIORITY", "5"))
 
     def test_capabilities(self):
         caps = ZhituFetcher().supported_data_types

@@ -41,20 +41,7 @@ def fetcher(monkeypatch):
 
 @pytest.fixture
 def fixed_today(monkeypatch):
-    """Pin zhitu_fetcher's date.today() to TODAY."""
-
-    class _FakeDate:
-        @staticmethod
-        def today():
-            from datetime import date as _d
-
-            return _d(2026, 10, 12)
-
-        @staticmethod
-        def strftime(*a, **k):  # not used by tick path; keep tests honest
-            raise AssertionError("FakeDate.strftime must not be used here")
-
-    monkeypatch.setattr(zf, "date", _FakeDate)
+    monkeypatch.setattr(zf, "shanghai_today", lambda: TODAY)
 
 
 def _mock_json(payload):
@@ -97,11 +84,32 @@ class TestUrlSelection:
         finally:
             mg.stop()
 
+    def test_live_endpoint_rejects_rows_from_previous_session(self, fetcher, fixed_today):
+        _, mg = _mock_json(_HS_PROBE_ROWS)
+        try:
+            with pytest.raises(DataFetchError, match="no valid rows"):
+                fetcher.get_tick_trades("600000", TODAY)
+        finally:
+            mg.stop()
+
     def test_hs_history(self, fetcher, fixed_today):
         started, mg = _mock_json([])
         try:
             fetcher.get_tick_trades("600000", HIST_DATE)
             assert self._url_of(started).endswith("/hs/real/zbjy/20261009/600000")
+        finally:
+            mg.stop()
+
+    def test_manager_passes_the_market_date_used_by_the_request(self, fetcher, fixed_today):
+        from stock_data.data_provider.manager import DataFetcherManager
+
+        manager = DataFetcherManager()
+        manager.add_fetcher(fetcher)
+        started, mg = _mock_json([])
+        try:
+            # The request captured the next market date, so Monday is already history.
+            manager.get_tick_trades("600000", TODAY, "2026-10-13")
+            assert self._url_of(started).endswith("/hs/real/zbjy/20261012/600000")
         finally:
             mg.stop()
 

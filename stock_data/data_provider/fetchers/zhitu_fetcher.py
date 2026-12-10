@@ -44,6 +44,7 @@ from ..utils.code_converter import (
     to_zhitu_index_market_suffix,
     to_zhitu_market_suffix,
 )
+from ..utils.market_time import is_tick_time, shanghai_today
 from ..utils.normalize import code_to_exchange
 
 logger = logging.getLogger(__name__)
@@ -1049,7 +1050,9 @@ class ZhituFetcher(BaseFetcher):
 
     # ---------- tick trades (逐笔成交, zbjy) ----------
 
-    def get_tick_trades(self, code: str, trade_date: str) -> list[dict]:
+    def get_tick_trades(
+        self, code: str, trade_date: str, market_date: str | None = None
+    ) -> list[dict]:
         """One trading day of 逐笔成交 via Zhitu ``zbjy`` (spec 2026-10-12).
 
         URL selection (2×2): ``code_to_exchange(code) == "BJ"`` picks the
@@ -1076,7 +1079,7 @@ class ZhituFetcher(BaseFetcher):
                 returns ``[]`` — never raise, never fake.
         """
         code = normalize_stock_code(code)
-        today_str = date.today().strftime("%Y-%m-%d")
+        today_str = market_date or shanghai_today()
         prefix = "/bj/stock/real/zbjy" if code_to_exchange(code) == "BJ" else "/hs/real/zbjy"
         if trade_date == today_str:
             path = f"{prefix}/{code}"
@@ -1094,7 +1097,7 @@ class ZhituFetcher(BaseFetcher):
         rows: list[dict] = []
         dropped = 0
         for r in data:
-            row = self._parse_tick_row(r)
+            row = self._parse_tick_row(r, trade_date)
             if row is None:
                 dropped += 1
                 continue
@@ -1106,15 +1109,15 @@ class ZhituFetcher(BaseFetcher):
         rows.sort(key=lambda r: r["time"])
         return rows
 
-    def _parse_tick_row(self, row: object) -> dict | None:
+    def _parse_tick_row(self, row: object, trade_date: str) -> dict | None:
         """One zbjy row → normalized tick, or None if unusable."""
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("d", trade_date) != trade_date:
             return None
         t = row.get("t")
         price = safe_float(row.get("p"))
         volume = safe_int(row.get("v"))
         ts = safe_int(row.get("ts"))
-        if not isinstance(t, str) or not t or price is None or volume is None:
+        if not is_tick_time(t) or price is None or volume is None:
             return None
         if price <= 0 or volume < 0:  # 占位/畸形值拒收（评审 P2-7 同防御姿态）
             return None

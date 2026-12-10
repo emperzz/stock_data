@@ -9,6 +9,8 @@ Added 2026-07-14 alongside the THS K-line expansion (see CLAUDE.md and
 the ths_fetcher module docstring for the upstream segment mapping).
 """
 
+A_SHARE_SESSION_MINUTES = 240
+
 # K-line frequencies each board-K-line source actually serves. Verified
 # 2026-07-14 against THS upstream (probed each segment) and EastMoney
 # push2his (already documented as full-set in the fetcher module).

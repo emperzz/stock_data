@@ -23,7 +23,7 @@ This isolates the fix surface area: only the fields string at the
 Source: ``stock_data/data_provider/fetchers/baostock_fetcher.py``
 """
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -139,6 +139,42 @@ def test_minute_frequency_omits_pct_chg_in_fields_string():
     # Sanity: the standard OHLCV+amount columns must still be requested.
     for required in ("date", "open", "high", "low", "close", "volume", "amount"):
         assert required in fields.split(","), f"Expected {required!r} in fields={fields!r}"
+
+
+def test_minute_bars_keep_baostock_exchange_time():
+    _enable_fetcher_init()
+    fetcher = BaostockFetcher()
+
+    def query(code, fields, **kwargs):
+        names = fields.split(",")
+        rows = []
+        for time in ("20260831093500000", "20260831094000000"):
+            row = {
+                "date": "2026-08-31",
+                "time": time,
+                "open": "10",
+                "high": "11",
+                "low": "9",
+                "close": "10",
+                "volume": "100",
+                "amount": "1000",
+            }
+            rows.append([row[field] for field in names])
+        return Mock(
+            error_code="0",
+            error_msg="",
+            fields=names,
+            next=Mock(side_effect=[True, True, False]),
+            get_row_data=Mock(side_effect=rows),
+        )
+
+    with patch("baostock.query_history_k_data_plus", side_effect=query):
+        bars = fetcher.get_kline_data("600000", "2026-08-31", "2026-08-31", "5", asset="stock")
+
+    assert bars["date"].dt.strftime("%Y-%m-%d %H:%M:%S").tolist() == [
+        "2026-08-31 09:35:00",
+        "2026-08-31 09:40:00",
+    ]
 
 
 # ──────────────────────────────────────────────────────────────────

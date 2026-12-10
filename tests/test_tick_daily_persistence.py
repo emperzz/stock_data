@@ -13,7 +13,6 @@ today 固定在 2026-10-12（周一）；2026-10-09 为归档内历史交易日�
 
 import json
 import zlib
-from datetime import date as _real_date
 
 import pytest
 
@@ -44,7 +43,7 @@ class _StubManager:
         self.tick_calls: list[tuple[str, str]] = []
         self.cal_calls = 0
 
-    def get_tick_trades(self, code, trade_date):
+    def get_tick_trades(self, code, trade_date, market_date):
         self.tick_calls.append((code, trade_date))
         if self._raises:
             raise DataFetchError("upstream down")
@@ -64,12 +63,7 @@ class _StubManager:
 
 @pytest.fixture
 def pinned_today(monkeypatch):
-    class _FakeDate:
-        @staticmethod
-        def today():
-            return _real_date(2026, 10, 12)
-
-    monkeypatch.setattr(tick_daily, "date", _FakeDate)
+    monkeypatch.setattr(tick_daily, "shanghai_today", lambda: TODAY)
 
 
 @pytest.fixture
@@ -220,12 +214,7 @@ class TestDefaultDateResolution:
     def test_none_resolves_to_latest_trade_date(self, tmp_db, monkeypatch, seeded_cal):
         """缺省 date → ≤today 最近交易日（周日解析到周五 10-09，历史 leg）。"""
 
-        class _FakeDateSunday:
-            @staticmethod
-            def today():
-                return _real_date(2026, 10, 11)
-
-        monkeypatch.setattr(tick_daily, "date", _FakeDateSunday)
+        monkeypatch.setattr(tick_daily, "shanghai_today", lambda: "2026-10-11")
         stub = _StubManager()
         res = tick_daily.get_ticks("600000", None, stub)
         assert res.status == "ok"
@@ -274,6 +263,20 @@ class TestCalendarStaleCoverage:
         assert res.status == "non_trading_day"
         assert stub.cal_calls == 0
 
+    def test_before_coverage_refreshes_instead_of_implying_holiday(self, tmp_db, pinned_today):
+        trade_calendar.update_cached_calendar([TODAY])
+        stub = _StubManager(cal_rows=_CAL_DAYS)
+        res = tick_daily.get_ticks("600000", HIST, stub)
+        assert res.status == "ok"
+        assert stub.cal_calls == 1
+
+    def test_weekend_immediately_after_last_friday_is_covered(self, tmp_db, pinned_today):
+        trade_calendar.update_cached_calendar([HIST])
+        stub = _StubManager()
+        res = tick_daily.get_ticks("600000", SAT, stub)
+        assert res.status == "non_trading_day"
+        assert stub.cal_calls == 0
+
 
 class TestArchiveBoundaryRow9Matrix:
     def test_first_archive_day_without_upstream_data_raises_503_not_gate(
@@ -305,6 +308,19 @@ class TestBlobSchemaSelfHealing:
         assert res.source == "ZhituFetcher"  # 重取覆盖
         assert res.ticks == _SAMPLE_TICKS
         assert len(stub.tick_calls) == 2
+
+    @pytest.mark.parametrize(
+        "field,value", [("price", "bad"), ("price", float("inf")), ("side", "other"), ("time", "bad")]
+    )
+    def test_invalid_blob_field_is_refetched(self, tmp_db, pinned_today, seeded_cal, field, value):
+        stub = _StubManager()
+        tick_daily._write("600000", HIST, [{**_SAMPLE_TICKS[0], field: value}])
+
+        res = tick_daily.get_ticks("600000", HIST, stub)
+
+        assert res.ticks == _SAMPLE_TICKS
+        assert tick_daily.get_ticks("600000", HIST, stub).source == "persistence"
+        assert stub.tick_calls == [("600000", HIST)]
 
 
 class TestRegistration:

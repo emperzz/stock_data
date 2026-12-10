@@ -135,8 +135,8 @@ def test_wraps_metadata_is_preserved():
 # ----- the routes -----
 
 
-class TestAsyncRouteEscapeMapping:
-    """End-to-end: an exception escaping one of the three coroutine routes must
+class TestRouteEscapeMapping:
+    """End-to-end: an exception escaping an agent route must
     come back as the uniform JSON envelope, not FastAPI's plain-text 500.
 
     Each case injects a raise at a call the handler body reaches before it can
@@ -201,7 +201,7 @@ def _sync_ness_changes_down_the_wrapper_chain(endpoint) -> bool:
 
 class TestNoRouteRegressesToSyncWrapper:
     def test_every_route_endpoint_matches_its_handler_kind(self):
-        """Covers all three known coroutine routes (and any future one) without
+        """Covers the coroutine routes (and any future one) without
         needing a per-route injection point."""
         from stock_data.server import app
 
@@ -217,7 +217,7 @@ class TestNoRouteRegressesToSyncWrapper:
             f"wrapper (map_errors would silently stop mapping): {mismatched}"
         )
 
-    def test_the_three_coroutine_routes_are_covered(self):
+    def test_the_async_aggregation_routes_are_covered(self):
         """Guards the guard: if the routes above ever stop being coroutine
         functions, the structural test above becomes vacuous."""
         from stock_data.server import app
@@ -231,4 +231,3 @@ class TestNoRouteRegressesToSyncWrapper:
 
         assert "/api/v1/agent/market-stats" in coroutine_paths
         assert "/api/v1/agent/market-recap" in coroutine_paths
-        assert "/api/v1/agent/correlation/matrix" in coroutine_paths

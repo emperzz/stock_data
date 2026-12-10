@@ -10,7 +10,7 @@ NEW helpers (added during persistence refactor):
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from . import db
 from .db import get_connection
@@ -154,3 +154,31 @@ def get_latest_trade_date_on_or_before(date_str: str) -> str | None:
     if row is None:
         return None
     return row[0] if row[0] else None
+
+
+def get_covered_trade_date_on_or_before(date_str: str) -> str | None:
+    """Resolve the last trade session only when the cache covers the query day.
+
+    The oldest and newest rows bound the provider's published sessions. An
+    immediately following Saturday or Sunday can also resolve to Friday.
+    Read the bounds and the resolved date from the same SQLite snapshot.
+    """
+    init_schema()
+    first, last, resolved = get_connection().execute(
+        """
+        SELECT (SELECT MIN(trade_date) FROM trade_calendar),
+               (SELECT MAX(trade_date) FROM trade_calendar),
+               (SELECT MAX(trade_date) FROM trade_calendar WHERE trade_date <= ?)
+        """,
+        (date_str,),
+    ).fetchone()
+    if first is None or date_str < first:
+        return None
+    if date_str <= last:
+        return resolved
+
+    last_date = date.fromisoformat(last)
+    day = date.fromisoformat(date_str)
+    if last_date.weekday() == 4 and day <= last_date + timedelta(days=2):
+        return resolved
+    return None

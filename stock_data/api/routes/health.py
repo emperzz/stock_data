@@ -4,8 +4,6 @@ Mounted at root (k8s/lb convention) rather than under ``/api/v1``. The
 ``server.py`` entry point includes this router without a prefix.
 """
 
-import logging
-
 from fastapi import APIRouter
 
 from ...data_provider.base import BaseFetcher
@@ -14,8 +12,6 @@ from ..endpoint_meta import endpoint_meta
 from ..schemas import HealthResponse, SourceHealth
 from .errors import map_errors
 from .helpers import get_manager
-
-logger = logging.getLogger(__name__)
 
 health_router = APIRouter()
 
@@ -42,7 +38,7 @@ def health_check(details: bool = False) -> HealthResponse:
     which does not transition states or consume half-open probe budgets, so
     frequent probes cannot starve real fetches.
 
-    Coverage: enumerates **all** ``BaseFetcher`` subclasses (not just
+    Detailed mode enumerates **all** ``BaseFetcher`` subclasses (not just
     registered ones) so missing-config fetchers (Tushare/Zhitu without their
     tokens) are surfaced with ``available: false`` and an
     ``unavailable_reason`` from the fetcher's own logic-driven method.
@@ -50,93 +46,65 @@ def health_check(details: bool = False) -> HealthResponse:
     fetchers count toward ``ok/degraded/unhealthy``, so a missing optional
     token doesn't flip the probe to unhealthy.
     """
-    manager = get_manager()
-    # Map registered fetcher instances by name so we can pull circuit-breaker
-    # state for those, and synthesize a "not registered" entry for the rest.
-    registered_by_name: dict[str, object] = {f.name: f for f in manager.fetchers}
-
-    # Walk every concrete subclass — same recursion shape as the manifest
-    # builder.
-    all_classes: list[type] = []
-    stack: list[type] = list(BaseFetcher.__subclasses__())
-    while stack:
-        cls = stack.pop()
-        all_classes.append(cls)
-        stack.extend(cls.__subclasses__())
-
-    source_states: list[SourceHealth] = []
-    registered_available_count = 0
-    registered_open_count = 0
-
-    for fetcher_cls in all_classes:
-        fetcher_name = getattr(fetcher_cls, "name", fetcher_cls.__name__)
-        registered = registered_by_name.get(fetcher_name)
-
-        if registered is not None:
-            # Registered: pull live circuit-breaker state.
-            snap = REALTIME_CIRCUIT_BREAKER.snapshot_state(fetcher_name)
-            available = snap["available"]
-            if available:
-                registered_available_count += 1
-            if snap["state"] in ("open", "half_open"):
-                registered_open_count += 1
-            last_success = snap["last_success_time"] if snap["last_success_time"] > 0 else None
-            last_failure = snap["last_failure_time"] if snap["last_failure_time"] > 0 else None
-            source_states.append(
-                SourceHealth(
-                    name=fetcher_name,
-                    state=snap["state"],
-                    available=available,
-                    last_success_time=last_success,
-                    last_failure_time=last_failure,
-                    failure_count=snap["failures"],
-                    unavailable_reason=None,
-                )
-            )
-        else:
-            # Not registered: instantiate on demand to read the same
-            # is_available()/unavailable_reason() the manifest uses.
-            # Construction is side-effect-free (env-var reads only).
-            try:
-                instance = fetcher_cls()
-            except Exception:
-                source_states.append(
-                    SourceHealth(
-                        name=fetcher_name,
-                        state="closed",
-                        available=False,
-                        unavailable_reason=f"{fetcher_name} could not be instantiated",
-                    )
-                )
-                continue
-            # The <SLUG>_ENABLED switch is authoritative — a config-disabled
-            # fetcher is not registered, so reporting available=True would
-            # claim a source is usable that the manager cannot route to. The
-            # `and enabled` half also keeps `available` and `reason`
-            # consistent: without it, `available` could be True for a
-            # disabled fetcher while `reason` is None.
-            available = bool(instance.is_available()) and instance.is_enabled()
-            reason = None if available else instance.unavailable_reason()
-            source_states.append(
-                SourceHealth(
-                    name=fetcher_name,
-                    state="closed",
-                    available=available,
-                    unavailable_reason=reason,
-                )
-            )
-
-    # Status determination is intentionally driven ONLY by registered
-    # fetchers — missing optional tokens (Tushare/Zhitu) must not flip the
-    # probe to unhealthy.
-    if registered_available_count == 0:
+    registered = {
+        f.name: REALTIME_CIRCUIT_BREAKER.snapshot_state(f.name) for f in get_manager().fetchers
+    }
+    if not any(snap["available"] for snap in registered.values()):
         status = "unhealthy"
-    elif registered_open_count > 0:
+    elif any(snap["state"] in ("open", "half_open") for snap in registered.values()):
         status = "degraded"
     else:
         status = "ok"
+    if not details:
+        return HealthResponse(status=status)
 
-    return HealthResponse(
-        status=status,
-        sources=source_states if details else None,
+    sources = {
+        name: SourceHealth(
+            name=name,
+            state=snap["state"],
+            available=snap["available"],
+            last_success_time=snap["last_success_time"] or None,
+            last_failure_time=snap["last_failure_time"] or None,
+            failure_count=snap["failures"],
+        )
+        for name, snap in registered.items()
+    }
+    source_states: list[SourceHealth] = []
+    stack: list[type[BaseFetcher]] = list(BaseFetcher.__subclasses__())
+    while stack:
+        fetcher_cls = stack.pop()
+        stack.extend(fetcher_cls.__subclasses__())
+        name = fetcher_cls.name
+        if name in sources:
+            source_states.append(sources.pop(name))
+        else:
+            source_states.append(_unregistered_health(fetcher_cls))
+    source_states.extend(sources.values())
+    return HealthResponse(status=status, sources=source_states)
+
+
+def _unregistered_health(fetcher_cls: type[BaseFetcher]) -> SourceHealth:
+    name = fetcher_cls.name
+    if not fetcher_cls.is_enabled():
+        return SourceHealth(
+            name=name,
+            state="closed",
+            available=False,
+            unavailable_reason=f"disabled by {fetcher_cls.enabled_env_var()}=false",
+        )
+    try:
+        instance = fetcher_cls()
+    except Exception:
+        return SourceHealth(
+            name=name,
+            state="closed",
+            available=False,
+            unavailable_reason=f"{name} could not be instantiated",
+        )
+    available = bool(instance.is_available())
+    return SourceHealth(
+        name=name,
+        state="closed",
+        available=available,
+        unavailable_reason=None if available else instance.unavailable_reason(),
     )

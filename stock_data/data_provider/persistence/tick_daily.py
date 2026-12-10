@@ -28,12 +28,15 @@ import json
 import logging
 import zlib
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
+from sys import float_info
 
 from ..base import DataFetchError
+from ..utils.market_time import is_tick_time, shanghai_today
 from ..utils.normalize import normalize_stock_code
 from . import db
 from .db import get_connection
+from .trade_calendar import get_covered_trade_date_on_or_before
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +108,9 @@ def init_schema() -> None:
     logger.info(f"[TickDaily] Database initialized at {db.get_db_path()}")
 
 
-def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
+def get_ticks(
+    stock_code: str, trade_date: str | None, manager, *, market_date: str | None = None
+) -> TickResult:
     """One day of normalized tick rows, with the date policy applied.
 
     Args:
@@ -115,6 +120,7 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
             date ≤ today via the calendar.
         manager: DataFetcherManager for the ``get_tick_trades`` /
             ``get_trade_calendar`` legs.
+        market_date: Shanghai date at the start of the request, when supplied.
 
     Raises:
         DataFetchError: upstream fetch failure, or the trade calendar not
@@ -122,32 +128,24 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
             gate refuses to fake ``non_trading_day`` from either an empty
             or a stale calendar — D8 + review P1).
     """
-    init_schema()
-    from .trade_calendar import get_latest_trade_date_on_or_before, is_trade_date
-
     code = normalize_stock_code(stock_code)
-    today = date.today().strftime("%Y-%m-%d")
-
-    if trade_date is None:
-        # 缺省解析要求日历覆盖到今天，否则会解析出过期日
-        _ensure_calendar(manager, today)
-        resolved = get_latest_trade_date_on_or_before(today)
-        if resolved is None:  # defensive; _ensure_calendar already raised
-            raise DataFetchError("trade calendar unavailable — cannot resolve default date")
-        trade_date = resolved
+    today = market_date or shanghai_today()
 
     # ① 归档起点闸门：纯字符串比较，排在日历之前（空/陈旧日历也正确）。
-    if trade_date < TICK_ARCHIVE_START:
+    if trade_date is not None and trade_date < TICK_ARCHIVE_START:
         return TickResult(status="before_archive", date=trade_date)
 
     # ② 交易日闸门（日历须覆盖查询日）。
-    _ensure_calendar(manager, trade_date)
-    if not is_trade_date(trade_date):
+    resolved = _resolve_calendar_date(manager, trade_date or today)
+    if trade_date is not None and trade_date != resolved:
         return TickResult(status="non_trading_day", date=trade_date)
+    trade_date = resolved
+    if trade_date < TICK_ARCHIVE_START:
+        return TickResult(status="before_archive", date=trade_date)
 
     # ③ 当天 leg：永远实时，不读不写 DB（盘后定稿前是半成品，D5）。
     if trade_date == today:
-        rows, tuple_source = manager.get_tick_trades(code, trade_date)
+        rows, tuple_source = manager.get_tick_trades(code, trade_date, today)
         return TickResult(
             status="ok",
             date=trade_date,
@@ -162,7 +160,7 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
         return TickResult(
             status="ok", date=trade_date, ticks=cached, source="persistence", finalized=True
         )
-    rows, tuple_source = manager.get_tick_trades(code, trade_date)
+    rows, tuple_source = manager.get_tick_trades(code, trade_date, today)
     _write(code, trade_date, rows)
     return TickResult(
         status="ok",
@@ -173,42 +171,40 @@ def get_ticks(stock_code: str, trade_date: str | None, manager) -> TickResult:
     )
 
 
-def _ensure_calendar(manager, need_date: str) -> None:
-    """Require the cached calendar to COVER ``need_date``; warm once if not.
-
-    The calendar is a complete list of trade dates up to its latest row, so
-    an absent day WITHIN coverage is a real non-trading fact — but an absent
-    day beyond coverage (empty table, or a stale table from a long-running
-    process past ``TRADE_CALENDAR_END_YEAR`` / an old backup restore) is
-    UNKNOWN. Answering ``non_trading_day`` for the latter would publish
-    "unknown" as a fact — the very thing spec D8 forbids, in its non-empty
-    variant (review P1; staleness precedent: routes/calendar.py L58-60).
-
-    Warm via ``manager.get_trade_calendar()`` (persists on success); if the
-    table still doesn't cover ``need_date``, raise so the caller gets an
-    honest 503 naming the calendar instead of a fake gate status.
-    """
-    from .trade_calendar import get_latest_cached_trade_date
-
-    latest = get_latest_cached_trade_date()
-    if latest is not None and latest >= need_date:
-        return
+def _resolve_calendar_date(manager, need_date: str) -> str:
+    """Find the latest session within coverage, refreshing the calendar once."""
+    resolved = get_covered_trade_date_on_or_before(need_date)
+    if resolved is not None:
+        return resolved
     try:
         manager.get_trade_calendar()
     except Exception as e:
         logger.warning(f"[TickDaily] trade calendar warm-up failed (non-fatal here): {e}")
-    latest = get_latest_cached_trade_date()
-    if latest is None or latest < need_date:
+    resolved = get_covered_trade_date_on_or_before(need_date)
+    if resolved is None:
         raise DataFetchError(
-            f"trade calendar does not cover {need_date} (cached latest: {latest}) — "
+            f"trade calendar does not cover {need_date} — "
             "cannot determine trading days; retry later or hit /api/v1/calendar to force a refresh"
         )
+    return resolved
 
 
-# Row shape persisted by _write; a blob that decodes cleanly but whose rows
-# drifted (future fetcher-form change) is treated as a miss rather than
-# blowing up TickTrade(**t) in the route forever (review P2-3).
 _TICK_ROW_KEYS = frozenset({"time", "price", "volume", "side"})
+
+
+def _valid_tick(row: object) -> bool:
+    if not isinstance(row, dict) or not _TICK_ROW_KEYS.issubset(row):
+        return False
+    price = row["price"]
+    volume = row["volume"]
+    return (
+        is_tick_time(row["time"])
+        and type(price) in (int, float)
+        and 0 < price <= float_info.max
+        and type(volume) is int
+        and volume >= 0
+        and row["side"] in ("buy", "sell", "neutral")
+    )
 
 
 def _read(stock_code: str, trade_date: str) -> list[dict] | None:
@@ -233,9 +229,9 @@ def _read(stock_code: str, trade_date: str) -> list[dict] | None:
             f"[TickDaily] payload/row_count mismatch for {stock_code} {trade_date}, treating as miss"
         )
         return None
-    if not all(isinstance(r, dict) and r.keys() >= _TICK_ROW_KEYS for r in rows):
+    if not all(_valid_tick(row) for row in rows):
         logger.warning(
-            f"[TickDaily] payload row-shape drift for {stock_code} {trade_date}, treating as miss"
+            f"[TickDaily] invalid payload row for {stock_code} {trade_date}, treating as miss"
         )
         return None
     return rows
