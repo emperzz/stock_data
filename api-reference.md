@@ -1594,6 +1594,18 @@ GET /api/v1/stocks/{code}/reports/{report_id}/pdf
 GET /api/v1/stocks/{code}/announcements?page_size=30
 ```
 
+`page_size` accepts 1–100 and defaults to 30. `total` counts the returned rows.
+The default order is EastMoney → legacy THS → Cninfo → Fuyao. Fuyao requires
+`FUYAO_TOKEN` and is skipped when `FUYAO_ENABLED=false`. It is the final fallback
+for announcements, regardless of `FUYAO_PRIORITY`.
+
+Fuyao reads announcements for A-share symbols using exchange-suffixed codes.
+It requests all classifications, follows `next_ctime` as an opaque string when
+more rows are needed, and deduplicates by `seq`. It maps `pc_url` to the
+announcement web page in `url` and returns `raw_url: ""`. Legacy THS continues
+to return a PDF link in `raw_url` when its list supplies one. The public response
+uses the actual fetcher name in `source`. [Fuyao announcement API](https://fuyao.aicubes.cn/docs/api-reference/news-notice/)
+
 ```json
 {
   "code": "688017",
@@ -1603,11 +1615,12 @@ GET /api/v1/stocks/{code}/announcements?page_size=30
       "title": "2025年年度报告",
       "type": "年报",
       "date": "2026-03-31",
-      "url": "https://www.cninfo.com.cn/new/disclosure/detail?annoId=..."
+      "url": "https://www.cninfo.com.cn/new/disclosure/detail?annoId=...",
+      "raw_url": ""
     }
   ],
   "total": 30,
-  "source": "cninfo"
+  "source": "CninfoFetcher"
 }
 ```
 
@@ -1681,16 +1694,17 @@ GET /api/v1/news/flash?limit=50
 |-----------|------|---------|-------------|
 | `limit` | int | 50 | Item count (1-200) |
 
-Routed via `NEWS_FLASH` capability. **EastMoney** (P6) is primary,
-**THS** (P7) is the failover. Cached 60s. Each item carries a `snippet`
-summary alongside the headline; the article ID is not a field — it only
-appears inside the detail-page `url` (`.../a/{code}.html`).
+Routed via `NEWS_FLASH` with a 60-second default cache. The default order is
+EastMoney → legacy THS → Fuyao. Fuyao requires `FUYAO_TOKEN`, is skipped when
+`FUYAO_ENABLED=false` and remains the final fallback regardless of `FUYAO_PRIORITY`.
 
-> Corrected 2026-09-10: this section previously documented a `code` field
-> on each item and omitted `snippet`. No such field exists —
-> `FlashNewsItem` (`api/schemas.py`) declares exactly
-> `title`/`url`/`source_domain`/`publish_time`/`snippet`, and the
-> `response_model=` strips anything undeclared.
+Fuyao coverage is the union of its six public columns (A shares, Hong Kong,
+US, futures, unusual moves and announcements). It reads each column, follows
+its string `seq` cursor as needed, deduplicates by string `id`, sorts by upstream
+timestamp and returns up to `limit` items. A failed required page fails the
+Fuyao attempt. `encoded_url` supplies the article web link, `create_time_ms`
+supplies `publish_time` in Shanghai time, and `summary` supplies `snippet`.
+[Fuyao flash news API](https://fuyao.aicubes.cn/docs/api-reference/news-flash/)
 
 ```json
 {

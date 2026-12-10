@@ -3,7 +3,7 @@ Manager for multiple stock data fetchers with priority-based failover.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from threading import RLock
 from typing import Any, TypeVar
 
@@ -22,6 +22,16 @@ from .utils.normalize import index_market_tag, market_tag, normalize_stock_code,
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_FUYAO_NEWS_FALLBACKS = {DataCapability.NEWS_FLASH.name, DataCapability.ANNOUNCEMENT.name}
+
+
+def fetcher_routing_key(
+    name: str, priority: int, capabilities: Collection[str]
+) -> tuple[bool, int]:
+    """Keep Fuyao behind existing providers on the flash and notice routes."""
+    last_resort = name == "FuyaoFetcher" and not _FUYAO_NEWS_FALLBACKS.isdisjoint(capabilities)
+    return last_resort, priority
 
 
 def _is_meaningful(result: Any) -> bool:
@@ -145,7 +155,7 @@ class DataFetcherManager:
             capability: Required DataCapability flag
 
         Returns:
-            Filtered list of fetchers sorted by priority.
+            Filtered list of fetchers in routing order for that capability.
         """
         result = []
         with self._lock:
@@ -155,7 +165,9 @@ class DataFetcherManager:
                 if capability not in f.supported_data_types:
                     continue
                 result.append(f)
-        return result
+        return sorted(
+            result, key=lambda f: fetcher_routing_key(f.name, f.priority, (capability.name,))
+        )
 
     @staticmethod
     def _derive_slug(fetcher_name: str) -> str:
@@ -717,8 +729,7 @@ class DataFetcherManager:
     def get_flash_news(self, limit: int = 50) -> tuple[list[dict], str]:
         """全球财经快讯 (7x24 实时推送),通过 NEWS_FLASH-capable fetcher 获取。
 
-        上游 pageSize 硬 cap 200;用户传超过 200 时,路由层 Query(le=200) 会先拦,
-        这里再二次防御。
+        默认顺序为东方财富 → 旧 THS → 扶摇六栏目合并。路由限制 1–200 条。
 
         Returns:
             Tuple of (list_of_FlashNewsItem, fetcher_name)。
@@ -1573,6 +1584,7 @@ class DataFetcherManager:
         return self._route_cap(DataCapability.RESEARCH_REPORT, "get_reports", code, max_pages)
 
     def get_announcements(self, code: str, page_size: int = 30) -> tuple[list[dict], str]:
+        """Route to EastMoney, THS, Cninfo, and Fuyao by default."""
         return self._route_cap(DataCapability.ANNOUNCEMENT, "get_announcements", code, page_size)
 
     def get_report_pdf(self, report_id: str) -> tuple[str, str]:

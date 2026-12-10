@@ -1,8 +1,10 @@
-"""Fuyao REST adapter for stock news, board prices and board relationships.
+"""Fuyao REST adapter for news, announcements, board prices and board relationships.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
 and return a separate group for every requested stock, including empty groups.
+Flash news combines six public columns, paging each with its last item's seq.
+A-share announcements use the full exchange-suffixed code and opaque next_ctime.
 """
 
 import math
@@ -19,7 +21,17 @@ from ..utils.normalize import code_to_exchange, normalize_stock_code
 from ..utils.url_helpers import source_domain
 
 _STOCK_NEWS_URL = "https://fuyao.aicubes.cn/api/news/stock/timeline-list"
+_FLASH_URL = "https://fuyao.aicubes.cn/api/news/flash/list"
+_NOTICE_URL = "https://fuyao.aicubes.cn/api/news/notice/list"
 _INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
+_FLASH_TAGS = (
+    21103,
+    21105,
+    21107,
+    33775,
+    21111,
+    34843,
+)  # A shares, HK, US, futures, moves, notices
 _BOARD_TAGS = {"cn_concept", "industry", "region", "tszs"}
 _REVERSE_BATCH_SIZE = 100
 _MAX_NEWS_PAGES = 100
@@ -57,6 +69,37 @@ def _stock_thscode(symbol: str) -> str:
     return thscode
 
 
+def _article_fields(item: dict, url_field: str) -> tuple[str, str]:
+    title, url = item.get("title"), item.get(url_field)
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(url, str)
+        or not url.lower().startswith(("http://", "https://"))
+        or not source_domain(url)
+    ):
+        raise DataFetchError("Fuyao returned an invalid article title or URL")
+    return title, url
+
+
+def _flash_article(item: dict, timestamp_ms: int) -> dict:
+    title, url = _article_fields(item, "encoded_url")
+    try:
+        publish_time = datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except (OverflowError, OSError, ValueError):
+        raise DataFetchError("Fuyao flash news returned an invalid timestamp") from None
+    summary = item.get("summary")
+    return {
+        "title": title,
+        "url": url,
+        "source_domain": source_domain(url),
+        "publish_time": publish_time,
+        "snippet": summary if isinstance(summary, str) else "",
+    }
+
+
 def _named_board_rows(items: list, tag: str | None) -> list[dict]:
     rows = {}
     for item in items:
@@ -83,13 +126,15 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
 
 
 class FuyaoFetcher(BaseFetcher):
-    """Token-backed provider for stock news and THS board prices."""
+    """Token-backed provider for news, announcements and THS board data."""
 
     name = "FuyaoFetcher"
     priority = int(os.getenv("FUYAO_PRIORITY", "7"))
     supported_markets = {"csi"}
     supported_data_types = (
         DataCapability.STOCK_NEWS
+        | DataCapability.NEWS_FLASH
+        | DataCapability.ANNOUNCEMENT
         | DataCapability.THS_BOARD_DAILY
         | DataCapability.THS_BOARD_SNAPSHOT
         | DataCapability.FUYAO_BOARD_CATALOG
@@ -326,6 +371,111 @@ class FuyaoFetcher(BaseFetcher):
         ):
             raise DataFetchError("Fuyao stock news returned an invalid page")
         return page
+
+    def _news_list(self, url: str, params: dict, label: str) -> dict:
+        if not self.is_enabled():
+            raise DataFetchError(f"Fuyao disabled by {self.enabled_env_var()}=false")
+        data = self._request(url, params, label)
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise DataFetchError(f"Fuyao {label} returned an invalid page")
+        if any(not isinstance(item, dict) for item in data["items"]):
+            raise DataFetchError(f"Fuyao {label} returned an invalid item")
+        return data
+
+    def fetch_flash_news(self, limit: int = 50) -> list[dict]:
+        """Return the latest unique flash items across all six public columns."""
+        try:
+            limit = min(int(limit), 200)
+        except (TypeError, ValueError):
+            raise DataFetchError("Fuyao flash news limit must be an integer") from None
+        if limit < 1:
+            raise DataFetchError("Fuyao flash news limit must be positive")
+
+        # Unread columns go first. After that, advance whichever column can
+        # still contribute the newest unseen item, using its last timestamp.
+        pending = dict.fromkeys(_FLASH_TAGS, ("0", math.inf))
+        seen_cursors: dict[int, set[str]] = {tag: {"0"} for tag in _FLASH_TAGS}
+        by_id: dict[str, tuple[int, dict]] = {}
+        for _ in range(_MAX_NEWS_PAGES):
+            tag = max(pending, key=lambda tag: pending[tag][1])
+            cursor, boundary = pending[tag]
+            data = self._news_list(_FLASH_URL, {"tag_id": tag, "seq": cursor}, "flash news")
+            if not data["items"]:
+                del pending[tag]
+            else:
+                for item in data["items"]:
+                    timestamp = item.get("create_time_ms")
+                    item_id = item.get("id")
+                    if not isinstance(item_id, str) or not item_id:
+                        raise DataFetchError("Fuyao flash news returned an invalid ID")
+                    if type(timestamp) is not int or timestamp > boundary:
+                        raise DataFetchError("Fuyao flash news returned an invalid timestamp order")
+                    boundary = timestamp
+                    previous = by_id.get(item_id)
+                    if previous is None or timestamp > previous[0]:
+                        by_id[item_id] = timestamp, _flash_article(item, timestamp)
+
+                next_cursor = data["items"][-1].get("seq")
+                if (
+                    not isinstance(next_cursor, str)
+                    or not re.fullmatch(r"[0-9]+", next_cursor)
+                    or next_cursor in seen_cursors[tag]
+                ):
+                    raise DataFetchError("Fuyao flash news pagination cursor did not advance")
+                seen_cursors[tag].add(next_cursor)
+                pending[tag] = next_cursor, boundary
+
+            newest = sorted(by_id.values(), key=lambda entry: entry[0], reverse=True)[:limit]
+            if not pending or (
+                len(newest) == limit and all(t <= newest[-1][0] for _, t in pending.values())
+            ):
+                return [article for _, article in newest]
+        raise DataFetchError("Fuyao flash news exceeded the page limit")
+
+    def get_announcements(self, code: str, page_size: int = 30) -> list[dict]:
+        """Return up to page_size unique notices in upstream order."""
+        try:
+            thscode = _stock_thscode(code)
+        except ValueError:
+            return []
+        try:
+            page_size = max(1, min(int(page_size), 100))
+        except (TypeError, ValueError):
+            page_size = 30
+
+        cursor = "0"
+        seen_cursors: set[str] = set()
+        by_seq: dict[str, dict] = {}
+        for _ in range(_MAX_NEWS_PAGES):
+            seen_cursors.add(cursor)
+            data = self._news_list(
+                _NOTICE_URL,
+                {"thscode": thscode, "classify": "all", "ctime": cursor, "limit": page_size},
+                "announcements",
+            )
+            if not data["items"]:
+                return list(by_seq.values())
+            for item in data["items"]:
+                seq = item.get("seq")
+                if not isinstance(seq, str) or not seq:
+                    raise DataFetchError("Fuyao announcements returned an invalid sequence")
+                if seq in by_seq:
+                    continue
+                title, url = _article_fields(item, "pc_url")
+                notice_type, published = item.get("type"), item.get("date")
+                by_seq[seq] = {
+                    "title": title,
+                    "type": notice_type if isinstance(notice_type, str) else "",
+                    "date": published if isinstance(published, str) else "",
+                    "url": url,
+                    "raw_url": "",
+                }
+                if len(by_seq) == page_size:
+                    return list(by_seq.values())
+            cursor = data.get("next_ctime")
+            if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_cursors:
+                raise DataFetchError("Fuyao announcements pagination cursor did not advance")
+        raise DataFetchError("Fuyao announcements exceeded the page limit")
 
     def get_stock_news(self, stock_code: str, limit: int = 20) -> list[dict]:
         """Return up to limit unique items in upstream order, or raise on a failed page."""

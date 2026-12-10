@@ -1606,7 +1606,7 @@ class FlashNewsItem(BaseModel):
     """
 
     title: str = Field(default="", description="标题 (原文)")
-    url: str = Field(description="详情页 URL (https://finance.eastmoney.com/a/{code}.html)")
+    url: str = Field(description="上游文章详情页 URL")
     source_domain: str = Field(default="finance.eastmoney.com", description="URL 域名")
     publish_time: str = Field(default="", description="发布时间 YYYY-MM-DD HH:MM:SS")
     snippet: str = Field(default="", description="摘要")

@@ -22,7 +22,7 @@ from fastapi.routing import APIRoute
 from .. import __version__
 from ..api.endpoint_meta import REGISTRY, EndpointMeta
 from ..data_provider.base import CAPABILITY_TO_METHOD, BaseFetcher, DataCapability
-from ..data_provider.manager import get_builtin_fetcher_classes
+from ..data_provider.manager import fetcher_routing_key, get_builtin_fetcher_classes
 from .tags import _INTERNAL_TAGS, CAPABILITY_LABELS, TAG_TO_TITLE
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ def build_manifest(app: FastAPI) -> dict[str, Any]:
     section id 直接用 route 的 primary tag(无业务含义,仅作 DOM
     锚点);title 从 TAG_TO_TITLE 查,查不到回退到 tag 名本身。
 
-    `fetchers` 字段枚举该 endpoint 实际可调度的 fetcher(按 priority 升序);
+    `fetchers` 字段按该 endpoint 的故障切换顺序枚举可调度的 fetcher;
     数据源是 `app.state.manager`(lifespan 启动时由 server.py 注入)。
     """
     manager = getattr(app.state, "manager", None)
@@ -257,8 +257,7 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
     """Enumerate fetchers eligible for an endpoint, deduped by (name, method).
 
     Returns a list of {name, method, priority, capabilities, signature,
-    available, reason} dicts sorted by priority ascending (matches actual
-    failover order).
+    available, reason} dicts sorted in failover order.
 
     Includes built-in fetchers and registered custom fetchers that declare the
     capability for the endpoint's market.
@@ -397,7 +396,10 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
                 "reason": reason,
             }
 
-    return sorted(entries.values(), key=lambda e: e["priority"])
+    return sorted(
+        entries.values(),
+        key=lambda e: fetcher_routing_key(e["name"], e["priority"], e["capabilities"]),
+    )
 
 
 def _classes_declaring_capability(cap: DataCapability) -> list[type[BaseFetcher]]:
