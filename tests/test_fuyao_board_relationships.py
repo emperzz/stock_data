@@ -1,4 +1,4 @@
-"""Verify the read-only Fuyao board paths with real routing and isolated SQLite."""
+"""Verify the read-only fuyao board paths with real routing and isolated SQLite."""
 
 from unittest.mock import Mock
 

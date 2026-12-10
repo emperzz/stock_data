@@ -1163,7 +1163,7 @@
       for (const name of [...fetcherNames].sort()) {
         nodes.push({
           id: "fx:" + name,
-          label: name.replace(/Fetcher$/, ""),
+          label: name === "FuyaoFetcher" ? "fuyao" : name.replace(/Fetcher$/, ""),
           shape: "box",
           color: { background: "#f5f5f7", border: border, highlight: { background: "#e5e5ea", border: textMuted } },
           font: { color: textMuted, size: 12 },

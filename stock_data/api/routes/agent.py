@@ -1644,7 +1644,7 @@ def post_boards_batch_profile(
     """Per-board fan-out: minimal realtime quote + computed features at one frequency.
 
     Board codes use the THS namespace. The manager prefers the complete THS
-    quote and can use a mapped Fuyao basic snapshot on failure. Per-board
+    quote and can use a mapped fuyao basic snapshot on failure. Per-board
     failures land in ``boards[i].errors{}``; the rest of the response is
     still emitted. **No composite cache layer** (spec §5) — fetcher-level
     TTLs already cover N+1; this layer would only add a stale-risk window.

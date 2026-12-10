@@ -39,9 +39,10 @@ silently make providers unavailable if their SDKs are installed only in `.venv`.
 
 ## Provider and Persistence Contracts
 
+- Write the provider name as lowercase `fuyao` in documentation and display text.
 - Route ordinary provider calls through `DataFetcherManager`. Its failover paths select eligible adapters through `_filter_by_capability`. Keep provider priority and failure handling in the manager. Declare adapter capabilities in `supported_data_types` and map every new `DataCapability` in `CAPABILITY_TO_METHOD`.
 - Read board constituents and memberships through `persistence.board` (`stock_board_cache`), including from agent routes. These paths key persisted data by source and use the manager's `_with_source` for source-specific upstream reads. Preserve isolation between board taxonomies that can share a code. Use `board_code`, `board_type`, and `ths_cid` for internal rows. See [Board source semantics](docs/board-source-semantics.md).
-- Keep the requested board taxonomy distinct from the serving provider. Mapped THS boards can use Fuyao for daily history and basic quote fallback. On board constituents responses, `effective_source` describes the constituent data and `quote_source` describes the attached board quote. See the [public board API](api-reference.md).
+- Keep the requested board taxonomy distinct from the serving provider. Mapped THS boards can use fuyao for daily history and basic quote fallback. On board constituents responses, `effective_source` describes the constituent data and `quote_source` describes the attached board quote. See the [public board API](api-reference.md).
 - Use `persistence.db.get_connection()` in the calling thread. It owns a thread-local connection and refreshes it when the database path changes. Keep connections out of shared globals and cross-thread objects. Put board metadata and membership in SQLite and keep live quote data in the live fetch or TTL cache path.
 - Normalize API symbols with `normalize_stock_code()`. Return canonical symbols such as `600519`, `HK00700`, and `AAPL`. Convert to provider-specific symbols at the upstream call boundary. Use `safe_float()` and `safe_int()` for numeric normalization and preserve the distinction between missing data and a measured zero.
 - Keep adapters independent at runtime. If an adapter needs a vendored asset, keep it in its own package and verify inclusion in the build artifacts.
@@ -66,7 +67,7 @@ Use the relevant existing contract checks for the area you change.
 | --- | --- |
 | Route metadata and error handling | [Explorer manifest](tests/test_explorer_manifest_endpoint.py), [async error mapping](tests/test_map_errors_async_handlers.py) |
 | Provider capability declarations | [Capability method map](tests/test_capability_method_map.py) |
-| Boards and SQLite | [Board naming](tests/test_board_naming_contract.py), [source isolation](tests/test_board_source_isolation.py), [Fuyao board data](tests/test_fuyao_boards.py), [database concurrency](tests/test_db_concurrency_pragma.py) |
+| Boards and SQLite | [Board naming](tests/test_board_naming_contract.py), [source isolation](tests/test_board_source_isolation.py), [fuyao board data](tests/test_fuyao_boards.py), [database concurrency](tests/test_db_concurrency_pragma.py) |
 | Agent output and Markdown parity | [Agent endpoints](tests/test_agent_endpoints.py), [batch features](tests/test_agent_batch_features.py) |
 
 ## Coding Style

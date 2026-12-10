@@ -1,4 +1,4 @@
-"""Fuyao stock news through the fetcher, manager, and HTTP route."""
+"""fuyao stock news through the fetcher, manager, and HTTP route."""
 
 import json
 import os
@@ -54,7 +54,7 @@ def _page(items, offset="", has_more=False):
 
 @pytest.fixture
 def fuyao_http(monkeypatch):
-    get = Mock(side_effect=AssertionError("Unexpected Fuyao HTTP request"))
+    get = Mock(side_effect=AssertionError("Unexpected fuyao HTTP request"))
     monkeypatch.setattr(requests, "get", get)
     return get
 

@@ -1,4 +1,4 @@
-"""Fuyao REST adapter for news, announcements, board prices and board relationships.
+"""fuyao REST adapter for news, announcements, board prices and board relationships.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
@@ -39,21 +39,21 @@ _MAX_NEWS_PAGES = 100
 
 def _local_date(timestamp_ms: int) -> date:
     if type(timestamp_ms) is not int:
-        raise DataFetchError("Fuyao returned an invalid market timestamp")
+        raise DataFetchError("fuyao returned an invalid market timestamp")
     try:
         return datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).date()
     except (OverflowError, OSError, ValueError):
-        raise DataFetchError("Fuyao returned an invalid market timestamp") from None
+        raise DataFetchError("fuyao returned an invalid market timestamp") from None
 
 
 def _number(item: dict, field: str) -> int | float:
     value = item.get(field)
     if type(value) not in (int, float) or not math.isfinite(value):
-        raise DataFetchError(f"Fuyao returned invalid {field}")
+        raise DataFetchError(f"fuyao returned invalid {field}")
     if field.endswith("_price") and value <= 0:
-        raise DataFetchError(f"Fuyao returned nonpositive {field}")
+        raise DataFetchError(f"fuyao returned nonpositive {field}")
     if field in ("volume", "turnover") and value < 0:
-        raise DataFetchError(f"Fuyao returned negative {field}")
+        raise DataFetchError(f"fuyao returned negative {field}")
     return value
 
 
@@ -78,7 +78,7 @@ def _article_fields(item: dict, url_field: str) -> tuple[str, str]:
         or not url.lower().startswith(("http://", "https://"))
         or not source_domain(url)
     ):
-        raise DataFetchError("Fuyao returned an invalid article title or URL")
+        raise DataFetchError("fuyao returned an invalid article title or URL")
     return title, url
 
 
@@ -89,7 +89,7 @@ def _flash_article(item: dict, timestamp_ms: int) -> dict:
             "%Y-%m-%d %H:%M:%S"
         )
     except (OverflowError, OSError, ValueError):
-        raise DataFetchError("Fuyao flash news returned an invalid timestamp") from None
+        raise DataFetchError("fuyao flash news returned an invalid timestamp") from None
     summary = item.get("summary")
     return {
         "title": title,
@@ -104,7 +104,7 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
     rows = {}
     for item in items:
         if not isinstance(item, dict):
-            raise DataFetchError("Fuyao returned an invalid board row")
+            raise DataFetchError("fuyao returned an invalid board row")
         thscode = item.get("thscode")
         name = item.get("name")
         row_tag = item.get("type") if "type" in item else tag
@@ -117,11 +117,11 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
             or row_tag not in _BOARD_TAGS
             or (tag is not None and row_tag != tag)
         ):
-            raise DataFetchError("Fuyao returned an invalid board identity or tag")
+            raise DataFetchError("fuyao returned an invalid board identity or tag")
         code = thscode[:-3]
         row = {"board_code": code, "name": name.strip(), "tag": row_tag}
         if rows.setdefault((code, row_tag), row) != row:
-            raise DataFetchError("Fuyao returned conflicting board names")
+            raise DataFetchError("fuyao returned conflicting board names")
     return list(rows.values())
 
 
@@ -166,46 +166,46 @@ class FuyaoFetcher(BaseFetcher):
                 allow_redirects=False,
             )
         except requests.Timeout:
-            raise DataFetchError(f"Fuyao {label} request timed out") from None
+            raise DataFetchError(f"fuyao {label} request timed out") from None
         except requests.RequestException:
-            raise DataFetchError(f"Fuyao {label} request failed") from None
+            raise DataFetchError(f"fuyao {label} request failed") from None
 
         if response.status_code != 200:
-            raise DataFetchError(f"Fuyao {label} HTTP {response.status_code}")
+            raise DataFetchError(f"fuyao {label} HTTP {response.status_code}")
 
         try:
             payload = response.json()
         except ValueError:
-            raise DataFetchError(f"Fuyao {label} returned invalid JSON") from None
+            raise DataFetchError(f"fuyao {label} returned invalid JSON") from None
         code = payload.get("code") if isinstance(payload, dict) else None
         if type(code) is not int:
-            raise DataFetchError(f"Fuyao {label} returned an invalid response code")
+            raise DataFetchError(f"fuyao {label} returned an invalid response code")
         if code != 0:
-            raise DataFetchError(f"Fuyao {label} business code {code}")
+            raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
 
     def _index_data(self, path: str, params: dict, label: str) -> dict:
         data = self._request(f"{_INDEX_URL}/{path}", params, f"board {label}")
         if not isinstance(data, dict) or not isinstance(data.get("item"), list):
-            raise DataFetchError(f"Fuyao board {label} returned invalid data")
+            raise DataFetchError(f"fuyao board {label} returned invalid data")
         return data
 
     def _relationship_data(self, path: str, params: dict, label: str) -> dict:
         # Explorer can instantiate a provider outside the manager.
         if not self.is_enabled():
-            raise DataFetchError(f"Fuyao disabled by {self.enabled_env_var()}=false")
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
         return self._index_data(path, params, label)
 
     def get_fuyao_board_catalog(self, tag: str = "cn_concept") -> list[dict]:
-        """Read the Fuyao catalog for a single tag, with no THS cache writes."""
+        """Read the fuyao catalog for a single tag, with no THS cache writes."""
         if tag not in _BOARD_TAGS:
-            raise ValueError(f"Unknown Fuyao board tag: {tag!r}")
+            raise ValueError(f"Unknown fuyao board tag: {tag!r}")
         data = self._relationship_data("catalog/ths-index-list", {"tag": tag}, "catalog")
         return _named_board_rows(data["item"], tag)
 
     def get_fuyao_board_constituents(self, board_code: str) -> list[dict]:
-        """Read the raw components of one Fuyao .TI index."""
+        """Read the raw components of one fuyao .TI index."""
         if not re.fullmatch(r"[0-9]{6}", board_code):
             raise ValueError("Expected a six-digit THS public board code")
         thscode = f"{board_code}.TI"
@@ -213,22 +213,22 @@ class FuyaoFetcher(BaseFetcher):
             "constituents/ths-stock-list", {"thscode": thscode}, "constituents"
         )
         if data.get("thscode", thscode) != thscode:
-            raise DataFetchError("Fuyao returned constituents for a different board")
+            raise DataFetchError("fuyao returned constituents for a different board")
 
         rows = {}
         for item in data["item"]:
             if not isinstance(item, dict):
-                raise DataFetchError("Fuyao returned an invalid constituent")
+                raise DataFetchError("fuyao returned an invalid constituent")
             symbol, name, ticker = item.get("thscode"), item.get("name"), item.get("ticker")
             if not isinstance(symbol, str) or not isinstance(name, str) or not name.strip():
-                raise DataFetchError("Fuyao returned an invalid constituent")
+                raise DataFetchError("fuyao returned an invalid constituent")
             try:
                 expected = _stock_thscode(symbol)
             except ValueError:
-                raise DataFetchError("Fuyao returned an invalid constituent stock code") from None
+                raise DataFetchError("fuyao returned an invalid constituent stock code") from None
             code, exchange = expected.split(".")
             if symbol != expected or ticker != code:
-                raise DataFetchError("Fuyao returned inconsistent constituent stock codes")
+                raise DataFetchError("fuyao returned inconsistent constituent stock codes")
             rows.setdefault(
                 code, {"stock_code": code, "stock_name": name.strip(), "exchange": exchange}
             )
@@ -237,7 +237,7 @@ class FuyaoFetcher(BaseFetcher):
     def get_fuyao_stock_memberships(self, stock_codes: str, tag: str | None = None) -> list[dict]:
         """Reverse lookup for comma-separated stock symbols, in first-seen order."""
         if tag is not None and tag not in _BOARD_TAGS:
-            raise ValueError(f"Unknown Fuyao board tag: {tag!r}")
+            raise ValueError(f"Unknown fuyao board tag: {tag!r}")
         symbols = list(dict.fromkeys(_stock_thscode(code) for code in stock_codes.split(",")))
         groups = []
         for start in range(0, len(symbols), _REVERSE_BATCH_SIZE):
@@ -252,15 +252,15 @@ class FuyaoFetcher(BaseFetcher):
             for group in data["item"]:
                 symbol = group.get("thscode") if isinstance(group, dict) else None
                 if not isinstance(symbol, str) or symbol not in batch or symbol in by_symbol:
-                    raise DataFetchError("Fuyao returned an unexpected or duplicate stock group")
+                    raise DataFetchError("fuyao returned an unexpected or duplicate stock group")
                 items = group.get("index_list")
                 if not isinstance(items, list) or any(
                     not isinstance(item, dict) or "type" not in item for item in items
                 ):
-                    raise DataFetchError("Fuyao returned an invalid stock group")
+                    raise DataFetchError("fuyao returned an invalid stock group")
                 by_symbol[symbol] = _named_board_rows(items, tag)
             if len(by_symbol) != len(batch):
-                raise DataFetchError("Fuyao omitted a requested stock group")
+                raise DataFetchError("fuyao omitted a requested stock group")
             groups.extend(
                 {"stock_code": symbol.split(".")[0], "boards": by_symbol[symbol]}
                 for symbol in batch
@@ -305,7 +305,7 @@ class FuyaoFetcher(BaseFetcher):
             "historical",
         )
         if data.get("thscode", thscode) != thscode or data.get("interval", "1d") != "1d":
-            raise DataFetchError("Fuyao returned a different series")
+            raise DataFetchError("fuyao returned a different series")
         rows = {}
         for item in data["item"]:
             day = _local_date(item.get("date_ms") if isinstance(item, dict) else None)
@@ -313,7 +313,7 @@ class FuyaoFetcher(BaseFetcher):
                 continue
             key = day.isoformat()
             if key in rows:
-                raise DataFetchError("Fuyao returned duplicate daily bars")
+                raise DataFetchError("fuyao returned duplicate daily bars")
             rows[key] = {
                 "date": key,
                 "frequency": "d",
@@ -328,7 +328,7 @@ class FuyaoFetcher(BaseFetcher):
             return []
         sessions = trade_calendar.cached_trade_dates_in_range(start.isoformat(), end.isoformat())
         if not sessions.issubset(rows):
-            raise DataFetchError("Fuyao daily bars omit a cached trading session")
+            raise DataFetchError("fuyao daily bars omit a cached trading session")
         return [rows[key] for key in sorted(rows)]
 
     def get_board_realtime(self, board_code: str) -> dict | None:
@@ -343,7 +343,7 @@ class FuyaoFetcher(BaseFetcher):
         day = _local_date(data.get("timestamp")).isoformat()
         today = shanghai_today()
         if day != today and day != trade_calendar.get_covered_trade_date_on_or_before(today):
-            raise DataFetchError("Fuyao board snapshot is outside the latest session")
+            raise DataFetchError("fuyao board snapshot is outside the latest session")
         item = items[0]
         return {
             "board_code": board_code,
@@ -369,17 +369,17 @@ class FuyaoFetcher(BaseFetcher):
             or not isinstance(page.get("items"), list)
             or not isinstance(page.get("has_more"), bool)
         ):
-            raise DataFetchError("Fuyao stock news returned an invalid page")
+            raise DataFetchError("fuyao stock news returned an invalid page")
         return page
 
     def _news_list(self, url: str, params: dict, label: str) -> dict:
         if not self.is_enabled():
-            raise DataFetchError(f"Fuyao disabled by {self.enabled_env_var()}=false")
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
         data = self._request(url, params, label)
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-            raise DataFetchError(f"Fuyao {label} returned an invalid page")
+            raise DataFetchError(f"fuyao {label} returned an invalid page")
         if any(not isinstance(item, dict) for item in data["items"]):
-            raise DataFetchError(f"Fuyao {label} returned an invalid item")
+            raise DataFetchError(f"fuyao {label} returned an invalid item")
         return data
 
     def fetch_flash_news(self, limit: int = 50) -> list[dict]:
@@ -387,9 +387,9 @@ class FuyaoFetcher(BaseFetcher):
         try:
             limit = min(int(limit), 200)
         except (TypeError, ValueError):
-            raise DataFetchError("Fuyao flash news limit must be an integer") from None
+            raise DataFetchError("fuyao flash news limit must be an integer") from None
         if limit < 1:
-            raise DataFetchError("Fuyao flash news limit must be positive")
+            raise DataFetchError("fuyao flash news limit must be positive")
 
         # Unread columns go first. After that, advance whichever column can
         # still contribute the newest unseen item, using its last timestamp.
@@ -407,9 +407,9 @@ class FuyaoFetcher(BaseFetcher):
                     timestamp = item.get("create_time_ms")
                     item_id = item.get("id")
                     if not isinstance(item_id, str) or not item_id:
-                        raise DataFetchError("Fuyao flash news returned an invalid ID")
+                        raise DataFetchError("fuyao flash news returned an invalid ID")
                     if type(timestamp) is not int or timestamp > boundary:
-                        raise DataFetchError("Fuyao flash news returned an invalid timestamp order")
+                        raise DataFetchError("fuyao flash news returned an invalid timestamp order")
                     boundary = timestamp
                     previous = by_id.get(item_id)
                     if previous is None or timestamp > previous[0]:
@@ -421,7 +421,7 @@ class FuyaoFetcher(BaseFetcher):
                     or not re.fullmatch(r"[0-9]+", next_cursor)
                     or next_cursor in seen_cursors[tag]
                 ):
-                    raise DataFetchError("Fuyao flash news pagination cursor did not advance")
+                    raise DataFetchError("fuyao flash news pagination cursor did not advance")
                 seen_cursors[tag].add(next_cursor)
                 pending[tag] = next_cursor, boundary
 
@@ -430,7 +430,7 @@ class FuyaoFetcher(BaseFetcher):
                 len(newest) == limit and all(t <= newest[-1][0] for _, t in pending.values())
             ):
                 return [article for _, article in newest]
-        raise DataFetchError("Fuyao flash news exceeded the page limit")
+        raise DataFetchError("fuyao flash news exceeded the page limit")
 
     def get_announcements(self, code: str, page_size: int = 30) -> list[dict]:
         """Return up to page_size unique notices in upstream order."""
@@ -458,7 +458,7 @@ class FuyaoFetcher(BaseFetcher):
             for item in data["items"]:
                 seq = item.get("seq")
                 if not isinstance(seq, str) or not seq:
-                    raise DataFetchError("Fuyao announcements returned an invalid sequence")
+                    raise DataFetchError("fuyao announcements returned an invalid sequence")
                 if seq in by_seq:
                     continue
                 title, url = _article_fields(item, "pc_url")
@@ -474,8 +474,8 @@ class FuyaoFetcher(BaseFetcher):
                     return list(by_seq.values())
             cursor = data.get("next_ctime")
             if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_cursors:
-                raise DataFetchError("Fuyao announcements pagination cursor did not advance")
-        raise DataFetchError("Fuyao announcements exceeded the page limit")
+                raise DataFetchError("fuyao announcements pagination cursor did not advance")
+        raise DataFetchError("fuyao announcements exceeded the page limit")
 
     def get_stock_news(self, stock_code: str, limit: int = 20) -> list[dict]:
         """Return up to limit unique items in upstream order, or raise on a failed page."""
@@ -501,7 +501,7 @@ class FuyaoFetcher(BaseFetcher):
             for item in page["items"]:
                 item_id = item.get("id") if isinstance(item, dict) else None
                 if not isinstance(item_id, str) or not item_id:
-                    raise DataFetchError("Fuyao stock news item has an invalid ID")
+                    raise DataFetchError("fuyao stock news item has an invalid ID")
                 if item_id in seen_ids:
                     continue
                 seen_ids.add(item_id)
@@ -512,8 +512,8 @@ class FuyaoFetcher(BaseFetcher):
                 return news
             offset = page.get("offset")
             if not isinstance(offset, str) or not offset or offset in seen_offsets:
-                raise DataFetchError("Fuyao stock news pagination cursor did not advance")
-        raise DataFetchError("Fuyao stock news exceeded the page limit")
+                raise DataFetchError("fuyao stock news pagination cursor did not advance")
+        raise DataFetchError("fuyao stock news exceeded the page limit")
 
     @staticmethod
     def _normalize_news_item(item: dict) -> dict:
@@ -522,19 +522,19 @@ class FuyaoFetcher(BaseFetcher):
         publisher = item.get("source")
         summary = item.get("summary")
         if not isinstance(title, str) or not isinstance(url, str):
-            raise DataFetchError("Fuyao stock news item has an invalid title or URL")
+            raise DataFetchError("fuyao stock news item has an invalid title or URL")
 
         publish_time = ""
         timestamp_ms = item.get("publish_time_ms")
         if timestamp_ms is not None:
             if type(timestamp_ms) is not int:
-                raise DataFetchError("Fuyao stock news item has an invalid timestamp")
+                raise DataFetchError("fuyao stock news item has an invalid timestamp")
             try:
                 publish_time = datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).strftime(
                     "%Y-%m-%d %H:%M:%S"
                 )
             except (OverflowError, OSError, ValueError):
-                raise DataFetchError("Fuyao stock news item has an invalid timestamp") from None
+                raise DataFetchError("fuyao stock news item has an invalid timestamp") from None
         return {
             "title": title,
             "url": url,

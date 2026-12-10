@@ -92,7 +92,7 @@ def _fuyao_board_entry(row: dict) -> FuyaoBoardEntry:
 
 @router.get("/boards/fuyao/catalog", response_model=FuyaoBoardCatalogResponse, tags=["boards"])
 @endpoint_meta(
-    summary="扶摇板块目录对账",
+    summary="fuyao 板块目录对账",
     markets=["csi"],
     capabilities=["FUYAO_BOARD_CATALOG"],
 )
@@ -109,7 +109,7 @@ def get_fuyao_board_catalog(tag: FuyaoBoardTag = "cn_concept") -> FuyaoBoardCata
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="扶摇已映射板块成分股",
+    summary="fuyao 已映射板块成分股",
     markets=["csi"],
     capabilities=["FUYAO_BOARD_CONSTITUENTS"],
 )
@@ -118,7 +118,7 @@ def get_fuyao_board_constituents(
     board_code: str = Path(pattern=r"^[0-9]{6}$", description="THS public platecode"),
     board_type: Literal["concept", "industry"] = Query(...),
 ) -> FuyaoBoardConstituentsResponse:
-    """Read constituents for a board whose current Fuyao catalog row matches THS."""
+    """Read constituents for a board whose current fuyao catalog row matches THS."""
     manager = get_manager()
     tag = stock_board_cache.FUYAO_TAG_BY_THS_TYPE[board_type]
     match = next(
@@ -150,7 +150,7 @@ def get_fuyao_board_constituents(
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="扶摇个股所属板块反查",
+    summary="fuyao 个股所属板块反查",
     markets=["csi"],
     capabilities=["FUYAO_STOCK_MEMBERSHIPS"],
 )
@@ -159,7 +159,7 @@ def get_fuyao_stock_memberships(
     stock_codes: str = Query(..., min_length=1, description="Comma-separated A-share symbols"),
     tag: FuyaoBoardTag | None = None,
 ) -> FuyaoStockMembershipsResponse:
-    """Read grouped Fuyao memberships and return only rows that match local THS."""
+    """Read grouped fuyao memberships and return only rows that match local THS."""
     groups = []
     for group in get_manager().get_fuyao_stock_memberships(stock_codes, tag):
         entries = [_fuyao_board_entry(row) for row in group["boards"]]
@@ -848,7 +848,7 @@ def get_board_stocks(
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="板块实时行情（同花顺完整行情优先，扶摇基础行情兜底）。",
+    summary="板块实时行情（同花顺完整行情优先，fuyao 基础行情兜底）。",
     markets=["csi"],
     capabilities=["STOCK_BOARD", "THS_BOARD_SNAPSHOT"],
     fetcher_method="get_board_realtime",
@@ -857,7 +857,7 @@ def get_board_stocks(
 def get_board_quote(
     board_code: str = Path(max_length=30, description="Board platecode (e.g. 885595)"),
 ) -> BoardQuoteResponse:
-    """Get the THS board quote, with a basic Fuyao fallback for mapped boards.
+    """Get the THS board quote, with a basic fuyao fallback for mapped boards.
 
     board_type is sourced from the stock_board cache (single source of
     truth). On cache miss / missing type the route returns 422 with a
@@ -1163,7 +1163,7 @@ def get_stock_boards(
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="板块 K 线（已映射的同花顺板块近五年日线优先使用扶摇）。",
+    summary="板块 K 线（已映射的同花顺板块近五年日线优先使用 fuyao）。",
     markets=["csi"],
     capabilities=["STOCK_BOARD", "THS_BOARD_DAILY"],
     fetcher_method="get_board_history",

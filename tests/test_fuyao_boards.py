@@ -1,4 +1,4 @@
-"""Exercise Fuyao through the public THS board namespace."""
+"""Exercise fuyao through the public THS board namespace."""
 
 from datetime import date, datetime, time, timedelta
 from unittest.mock import Mock
@@ -63,7 +63,7 @@ def providers(tmp_db, monkeypatch):
     quote = Mock(return_value={"price": 16, "rank": "1/100"})
     monkeypatch.setattr(ths, "get_board_history", history)
     monkeypatch.setattr(ths, "get_board_realtime", quote)
-    http = Mock(side_effect=AssertionError("Unexpected Fuyao request"))
+    http = Mock(side_effect=AssertionError("Unexpected fuyao request"))
     monkeypatch.setattr("requests.get", http)
     monkeypatch.setattr(
         "stock_data.data_provider.fetchers.fuyao_fetcher.shanghai_today",

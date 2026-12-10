@@ -29,7 +29,7 @@ _FUYAO_NEWS_FALLBACKS = {DataCapability.NEWS_FLASH.name, DataCapability.ANNOUNCE
 def fetcher_routing_key(
     name: str, priority: int, capabilities: Collection[str]
 ) -> tuple[bool, int]:
-    """Keep Fuyao behind existing providers on the flash and notice routes."""
+    """Keep fuyao behind existing providers on the flash and notice routes."""
     last_resort = name == "FuyaoFetcher" and not _FUYAO_NEWS_FALLBACKS.isdisjoint(capabilities)
     return last_resort, priority
 
@@ -711,7 +711,7 @@ class DataFetcherManager:
     def get_stock_news(self, code: str, limit: int = 20) -> tuple[list[dict], str]:
         """Get stock-specific news feed via STOCK_NEWS-capable fetchers.
 
-        The default order is EastMoney, Fuyao (when configured), then THS.
+        The default order is EastMoney, fuyao (when configured), then THS.
 
         Returns:
             Tuple of (list_of_news_items, fetcher_name).
@@ -729,7 +729,7 @@ class DataFetcherManager:
     def get_flash_news(self, limit: int = 50) -> tuple[list[dict], str]:
         """全球财经快讯 (7x24 实时推送),通过 NEWS_FLASH-capable fetcher 获取。
 
-        默认顺序为东方财富 → 旧 THS → 扶摇六栏目合并。路由限制 1–200 条。
+        默认顺序为东方财富 → 旧 THS → fuyao 六栏目合并。路由限制 1–200 条。
 
         Returns:
             Tuple of (list_of_FlashNewsItem, fetcher_name)。
@@ -1181,7 +1181,7 @@ class DataFetcherManager:
     def _read_fuyao_boards(self, capability: DataCapability, **kwargs) -> list[dict]:
         _raise_if_disabled("fuyao")
         if not self._filter_by_capability("csi", capability):
-            raise DataFetchError("Fuyao board data unavailable. Check FUYAO_TOKEN.")
+            raise DataFetchError("fuyao board data unavailable. Check FUYAO_TOKEN.")
         method = CAPABILITY_TO_METHOD[capability]
         return self._with_source(
             source="fuyao",
@@ -1584,7 +1584,7 @@ class DataFetcherManager:
         return self._route_cap(DataCapability.RESEARCH_REPORT, "get_reports", code, max_pages)
 
     def get_announcements(self, code: str, page_size: int = 30) -> tuple[list[dict], str]:
-        """Route to EastMoney, THS, Cninfo, and Fuyao by default."""
+        """Route to EastMoney, THS, Cninfo, and fuyao by default."""
         return self._route_cap(DataCapability.ANNOUNCEMENT, "get_announcements", code, page_size)
 
     def get_report_pdf(self, report_id: str) -> tuple[str, str]:
@@ -1686,7 +1686,7 @@ def get_builtin_fetcher_classes() -> list[type[BaseFetcher]]:
         TencentFetcher,
         EastMoneyFetcher,
         BaiduFetcher,
-        # Stable priority sorting puts Fuyao before THS when both use priority 7.
+        # Stable priority sorting puts fuyao before THS when both use priority 7.
         FuyaoFetcher,
         ThsFetcher,
         CninfoFetcher,

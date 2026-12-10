@@ -171,7 +171,7 @@ class TestManifestFetchersField:
         monkeypatch.setattr(
             "stock_data.explorer.manifest.get_builtin_fetcher_classes", lambda: [FuyaoFetcher]
         )
-        http = Mock(side_effect=AssertionError("Unexpected Fuyao request"))
+        http = Mock(side_effect=AssertionError("Unexpected fuyao request"))
         monkeypatch.setattr("requests.get", http)
 
         res = client.post(

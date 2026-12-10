@@ -333,20 +333,20 @@ GET /api/v1/stocks/{code}/news?limit=20
 |-----------|------|---------|-------------|
 | `limit` | int | 20 | Item count (1-100) |
 
-The default `STOCK_NEWS` order is EastMoney → Fuyao → THS. Fuyao is
+The default `STOCK_NEWS` order is EastMoney → fuyao → THS. fuyao is
 available when `FUYAO_TOKEN` is set and `FUYAO_ENABLED` is enabled (the
 default). Empty results and failed requests continue to the next provider.
 `source` identifies the fetcher that supplied `data`. When every available
 provider returns an empty list, the response has `data: []` and an empty
 `source`.
 
-Fuyao queries A shares on the Shanghai, Shenzhen, and Beijing exchanges.
+fuyao queries A shares on the Shanghai, Shenzhen, and Beijing exchanges.
 It follows the upstream cursor and deduplicates by article ID before
 applying `limit`. It uses the publisher as `media_name` and converts the
 publication timestamp to Shanghai local time. A failed continuation page
-or a repeated cursor triggers failover. [Fuyao stock news API](https://fuyao.aicubes.cn/docs/api-reference/news-stock-timeline/)
+or a repeated cursor triggers failover. [fuyao stock news API](https://fuyao.aicubes.cn/docs/api-reference/news-stock-timeline/)
 
-Each item includes a string `summary`. Fuyao passes through the upstream
+Each item includes a string `summary`. fuyao passes through the upstream
 summary. Items from the current EastMoney and THS feeds, and any item whose
 upstream omits the summary or returns null, use an empty string.
 
@@ -747,7 +747,7 @@ five years ending today in Asia/Shanghai. Public code `886042` is sent as
 unavailable provider, invalid or empty series, or a missing known trading session
 routes the original request to `ThsFetcher`. Weekly, monthly and minute bars use
 the existing THS path. The response `source` is the serving fetcher. Daily volume
-is in shares and amount in yuan. [Fuyao index prices](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/)
+is in shares and amount in yuan. [fuyao index prices](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/)
 
 **Source-specific subtype values:**
 
@@ -784,16 +784,16 @@ is in shares and amount in yuan. [Fuyao index prices](https://fuyao.aicubes.cn/d
 
 ---
 
-### Fuyao board catalog and relationships (扶摇板块只读查询)
+### fuyao board catalog and relationships (板块只读查询)
 
 These routes require `FUYAO_TOKEN` and use the same `FUYAO_ENABLED` switch as
-Fuyao stock news and board prices. Responses identify the provider as
+fuyao stock news and board prices. Responses identify the provider as
 `source: "fuyao"`.
 
 | Method and path | Parameters and result |
 | --- | --- |
 | `GET /api/v1/boards/fuyao/catalog` | `tag` defaults to `cn_concept`. Returns `boards[]` with `code`, `name`, `tag`, and the matching local `ths_cid` or `null`. Use this to reconcile catalog coverage. |
-| `GET /api/v1/boards/fuyao/{board_code}/stocks` | Pass a six-digit public platecode and `board_type=concept\|industry`. The route checks the corresponding Fuyao catalog and local THS identity before requesting constituents. Returns `board_code`, `board_type`, `status`, and `stocks[]` with canonical `code`, `name`, and `exchange` (`SH`, `SZ`, or `BJ`). |
+| `GET /api/v1/boards/fuyao/{board_code}/stocks` | Pass a six-digit public platecode and `board_type=concept\|industry`. The route checks the corresponding fuyao catalog and local THS identity before requesting constituents. Returns `board_code`, `board_type`, `status`, and `stocks[]` with canonical `code`, `name`, and `exchange` (`SH`, `SZ`, or `BJ`). |
 | `GET /api/v1/boards/fuyao/stock-memberships` | Pass comma-separated `stock_codes` and an optional `tag`. The route deduplicates canonical symbols in first-seen order and sends batches of at most 100 upstream. Returns `groups[]` with `stock_code`, `status`, `omitted_count`, and matched `boards[]` in the catalog row format. |
 
 Accepted tags are `cn_concept`, `industry`, `region`, and `tszs`. The
@@ -801,23 +801,23 @@ catalog displays all four. Reverse lookups query all four when `tag` is
 omitted. Relationship results require agreement with the local THS board
 type, platecode, name, and CID mapping. Regional and specialty rows and
 unmapped industry rows appear in the catalog with `ths_cid: null`. A cold
-THS database can therefore leave valid Fuyao boards without a local match.
+THS database can therefore leave valid fuyao boards without a local match.
 
 Constituent `status` is `returned` for a nonempty upstream list, `empty`
 for an explicit empty list, and `unmapped` when the identity check does not
 allow a constituent request. Reverse group `status` is `partial` whenever
 any distinct upstream board was filtered, including when all were filtered.
-`empty` means Fuyao returned an explicit empty group, and `returned` means
+`empty` means fuyao returned an explicit empty group, and `returned` means
 every board in a nonempty group passed the local match. These statuses
-describe the Fuyao read and do not assert complete THS coverage.
+describe the fuyao read and do not assert complete THS coverage.
 
 An upstream error, invalid payload, missing reverse group or missing token
-returns HTTP 503. Configuration-disabled Fuyao and invalid stock symbols
+returns HTTP 503. Configuration-disabled fuyao and invalid stock symbols
 return HTTP 400. Invalid route parameter types return HTTP 422.
 
 The three reads leave catalog snapshots, membership rows and refresh markers
 untouched. The standard THS endpoints and `POST /boards/relationships`
-continue to report their usual sources and coverage. Fuyao relationship
+continue to report their usual sources and coverage. fuyao relationship
 payloads contain identity and membership data. Quotes, sorting, ranking and
 THS concept enrichment continue through the existing endpoints.
 
@@ -928,13 +928,13 @@ GET /api/v1/boards/{board_code}/quote
 
 The route uses the public THS platecode and resolves the board type from SQLite.
 A cache miss returns `422 board_type_unresolved`. It tries the full THS quote
-first. On upstream failure a mapped board can use a Fuyao basic snapshot
+first. On upstream failure a mapped board can use a fuyao basic snapshot
 with OHLC, previous close, point and percentage change, volume (integer 万手)
 and amount (元). Net inflow, advance/decline counts and rank are nullable.
 The response uses one provider's snapshot and identifies it in `source`.
-The Fuyao timestamp must be dated today in Shanghai or match the most recent
+The fuyao timestamp must be dated today in Shanghai or match the most recent
 trading day confirmed by the local calendar for today.
-Fuyao requires `FUYAO_TOKEN` and is skipped when `FUYAO_ENABLED=false`.
+fuyao requires `FUYAO_TOKEN` and is skipped when `FUYAO_ENABLED=false`.
 
 ```json
 {
@@ -1595,16 +1595,16 @@ GET /api/v1/stocks/{code}/announcements?page_size=30
 ```
 
 `page_size` accepts 1–100 and defaults to 30. `total` counts the returned rows.
-The default order is EastMoney → legacy THS → Cninfo → Fuyao. Fuyao requires
+The default order is EastMoney → legacy THS → Cninfo → fuyao. fuyao requires
 `FUYAO_TOKEN` and is skipped when `FUYAO_ENABLED=false`. It is the final fallback
 for announcements, regardless of `FUYAO_PRIORITY`.
 
-Fuyao reads announcements for A-share symbols using exchange-suffixed codes.
+fuyao reads announcements for A-share symbols using exchange-suffixed codes.
 It requests all classifications, follows `next_ctime` as an opaque string when
 more rows are needed, and deduplicates by `seq`. It maps `pc_url` to the
 announcement web page in `url` and returns `raw_url: ""`. Legacy THS continues
 to return a PDF link in `raw_url` when its list supplies one. The public response
-uses the actual fetcher name in `source`. [Fuyao announcement API](https://fuyao.aicubes.cn/docs/api-reference/news-notice/)
+uses the actual fetcher name in `source`. [fuyao announcement API](https://fuyao.aicubes.cn/docs/api-reference/news-notice/)
 
 ```json
 {
@@ -1695,16 +1695,16 @@ GET /api/v1/news/flash?limit=50
 | `limit` | int | 50 | Item count (1-200) |
 
 Routed via `NEWS_FLASH` with a 60-second default cache. The default order is
-EastMoney → legacy THS → Fuyao. Fuyao requires `FUYAO_TOKEN`, is skipped when
+EastMoney → legacy THS → fuyao. fuyao requires `FUYAO_TOKEN`, is skipped when
 `FUYAO_ENABLED=false` and remains the final fallback regardless of `FUYAO_PRIORITY`.
 
-Fuyao coverage is the union of its six public columns (A shares, Hong Kong,
+fuyao coverage is the union of its six public columns (A shares, Hong Kong,
 US, futures, unusual moves and announcements). It reads each column, follows
 its string `seq` cursor as needed, deduplicates by string `id`, sorts by upstream
 timestamp and returns up to `limit` items. A failed required page fails the
-Fuyao attempt. `encoded_url` supplies the article web link, `create_time_ms`
+fuyao attempt. `encoded_url` supplies the article web link, `create_time_ms`
 supplies `publish_time` in Shanghai time, and `summary` supplies `snippet`.
-[Fuyao flash news API](https://fuyao.aicubes.cn/docs/api-reference/news-flash/)
+[fuyao flash news API](https://fuyao.aicubes.cn/docs/api-reference/news-flash/)
 
 ```json
 {
@@ -2725,7 +2725,7 @@ platecodes (885xxx concept / 881xxx industry). Mirrors the
 health is encoded by which `errors{}` keys are null.
 
 Board codes use the THS namespace. The manager tries the complete THS quote
-first and can fall back to a Fuyao basic snapshot. The THS fetcher resolves
+first and can fall back to a fuyao basic snapshot. The THS fetcher resolves
 `board_type` from the board cache.
 
 **Frequency translation note:** the public `frequency` string (`"5m"`) is

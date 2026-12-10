@@ -105,7 +105,7 @@ def search_news(
 def get_flash_news(
     limit: int = Query(default=50, ge=1, le=200, description="条数 1-200, 默认 50"),
 ) -> FlashNewsResponse:
-    """全球财经快讯（默认东方财富、旧 THS、扶摇依次尝试，60s 缓存）。"""
+    """全球财经快讯（默认东方财富、旧 THS、fuyao 依次尝试，60s 缓存）。"""
     manager = get_manager()
     items, source = manager.get_flash_news(limit=limit)
 

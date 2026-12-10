@@ -1,4 +1,4 @@
-"""Fuyao list contracts exercised through real adapters and public routes."""
+"""fuyao list contracts exercised through real adapters and public routes."""
 
 import json
 from unittest.mock import Mock
