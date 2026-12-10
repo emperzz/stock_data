@@ -643,21 +643,8 @@ def get_board_stocks(
 
     stock_list = [_build_board_stock_info(s) for s in stocks]
 
-    # include_quote=true → also pull the board-level realtime quote.
-    # Post-2026-07-10: the quote call is no longer hardcoded to ths. The
-    # route honors the user's `?source=` for the realtime block too — but
-    # only when the chosen fetcher actually implements
-    # `get_board_realtime`. Currently only ThsFetcher does; eastmoney /
-    # zhitu will surface a clear `quote_error="unsupported"` instead of
-    # silently swapping to ths (the legacy behavior that motivated A1).
-    #
-    # On any failure (source unsupported / board_type unresolvable /
-    # upstream exception) the route fills `quote_source` + `quote_error`
-    # so the client can distinguish "no quote requested" / "quote
-    # succeeded" / "source doesn't support quote" / "upstream failed".
-    # The BoardInfo block always carries code+name+type from the
-    # stock_board cache when available; quote fields are only added on
-    # success.
+    # Fetch the board quote separately from member quotes. Only the THS
+    # namespace currently supports it. The Manager reports the serving provider.
     quote_source: str | None = None
     quote_error: str | None = None
     quote_data: dict | None = None
@@ -759,21 +746,16 @@ def get_board_stocks(
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="板块实时行情 (ths 唯一实现; 开盘/涨跌幅/涨跌家数/净流入 等 — q.10jqka 概念详情页). 无需 query 参数。",
+    summary="板块实时行情（同花顺完整行情优先，扶摇基础行情兜底）。",
     markets=["csi"],
-    capabilities=["STOCK_BOARD"],
+    capabilities=["STOCK_BOARD", "THS_BOARD_SNAPSHOT"],
     fetcher_method="get_board_realtime",
 )
 @map_errors
 def get_board_quote(
     board_code: str = Path(max_length=30, description="Board platecode (e.g. 885595)"),
 ) -> BoardQuoteResponse:
-    """Get board-level realtime quote. Source-routed to ths (only impl), no failover.
-
-    Note: ``source`` is not a route parameter — only ``ths`` implements
-    ``get_board_realtime``, so the Literal is hard-coded inside rather
-    than exposed as a required ``?source=`` (clients were hitting a 422
-    because the only valid value was made mandatory).
+    """Get the THS board quote, with a basic Fuyao fallback for mapped boards.
 
     board_type is sourced from the stock_board cache (single source of
     truth). On cache miss / missing type the route returns 422 with a
@@ -818,7 +800,7 @@ def get_board_quote(
         low=quote.get("low"),
         prev_close=quote.get("prev_close"),
         volume=quote.get("volume"),
-        amount=raw_amount * 1e8 if raw_amount is not None else None,
+        amount=round(raw_amount * 1e8, 2) if raw_amount is not None else None,
         net_inflow=quote.get("net_inflow"),
         up_count=quote.get("up_count"),
         down_count=quote.get("down_count"),
@@ -1079,9 +1061,9 @@ def get_stock_boards(
     tags=["boards"],
 )
 @endpoint_meta(
-    summary="板块 K 线 (ths 概念/行业 全 8 频率 / eastmoney 全 8 频率; zzshare alias → ths)",
+    summary="板块 K 线（已映射的同花顺板块近五年日线优先使用扶摇）。",
     markets=["csi"],
-    capabilities=["STOCK_BOARD"],
+    capabilities=["STOCK_BOARD", "THS_BOARD_DAILY"],
     fetcher_method="get_board_history",
 )
 @map_errors
@@ -1143,7 +1125,7 @@ def get_board_history(
         ),
     ),
 ) -> BoardKlineResponse:
-    """Get historical K-line for a board. Source-routed, no failover."""
+    """Get historical K-line in the selected board namespace."""
     source = _resolve_board_history_source(source)
     # Cap date range width at 800 days. Without this, a request like
     # `start=2015-01-01&end=2024-12-31` would silently return only the

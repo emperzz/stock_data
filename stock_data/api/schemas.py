@@ -571,8 +571,8 @@ class BoardStocksResponse(BaseModel):
     quote_source: str | None = Field(
         default=None,
         description=(
-            "板块实时行情数据来源 (ths / null). 与 query_source 解耦: "
-            "成分股走 query_source, 但实时行情目前仅 ths 实现. None 表示未请求或未拉到."
+            "板块实时行情实际来源 (ThsFetcher / FuyaoFetcher / null). "
+            "成分股来源独立。None 表示未请求或未拉到。"
         ),
     )
     quote_error: str | None = Field(
@@ -626,12 +626,7 @@ class BoardQuoteResponse(BaseModel):
     board_name: str = Field(default="", description="Board name")
     source: str = Field(
         default="",
-        description=(
-            "实际数据来源 fetcher 实现名 (当前仅 ths). 这是 fetcher 的实现身份, "
-            "不是用户可选参数 — /boards/{code}/quote 路由不接受 ?source= 查询参数, "
-            "因为只有 ThsFetcher 实现了 get_board_realtime. 当其他 fetcher "
-            "实现该方法后, 此字段会反映实际被调用的 fetcher 名."
-        ),
+        description="板块行情实际来源（ThsFetcher 或 FuyaoFetcher）。",
     )
     price: float | None = Field(default=None, description="板块指数/现价 (指数点)")
     change_pct: float | None = Field(default=None, description="涨跌幅 (%)")
@@ -664,15 +659,14 @@ class BoardKlineResponse(BaseModel):
     period: str = Field(
         default="daily",
         description=(
-            "K-line period: 'daily'/'weekly'/'monthly' or '5m'/'15m'/'30m'/'60m'. "
-            "Source-dependent — zzshare and ths are daily-only."
+            "Requested K-line frequency (d/w/m/1m/5m/15m/30m/60m, subject to source support)."
         ),
     )
     data: list[KLineData] = Field(default_factory=list, description="K-line data points")
     source: str = Field(
         default="",
         description=(
-            "Data source fetcher name — one of 'EastMoneyFetcher', 'ZzshareFetcher', 'ThsFetcher'"
+            "Serving fetcher (FuyaoFetcher, ThsFetcher or EastMoneyFetcher)."
         ),
     )
 

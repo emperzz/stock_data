@@ -1176,29 +1176,13 @@ class DataFetcherManager:
         start_date: str | None = None,
         end_date: str | None = None,
         days: int = 30,
-        board_type: str | None = None,  # NEW — required for THS concept/industry
+        board_type: str | None = None,
     ) -> tuple[list[dict], str]:
-        """Get K-line for a board from the named source.
+        """Fetch K-line within the source's board namespace and report its provider.
 
-        `days` is the default window width. `start_date` only extends the
-        window further back (does NOT win over `days` — passing
-        `start_date=today` still gets the default `days`-wide window).
-        Source-routed (no failover) per CLAUDE.md — board classification
-        systems differ across sources.
-
-        `board_type` is currently consumed only by ThsFetcher (must be
-        ``"concept"`` or ``"industry"``); EastMoney and ZzshareFetcher
-        ignore it. Pass it through regardless so the call shape is uniform.
-
-        Frequency × source validation lives here (post-2026-07-14). The
-        supported set per source is enumerated by
-        :data:`BOARD_KLINE_FREQ_BY_SOURCE`. Today both ``"ths"`` and
-        ``"eastmoney"`` accept the full 7-frequency set
-        (``d / w / m / 5m / 15m / 30m / 60m``) — verified 2026-07-14 by
-        probing each upstream segment against ``d.10jqka.com.cn`` (THS)
-        and the corresponding push2his endpoint (EastMoney). A future
-        fetcher that drops below the full set only needs to update the
-        map; the route layer stays unchanged.
+        THS daily bars use the mapped-board provider when its coverage includes
+        the entire requested window. The THS lower bound is the earlier of the
+        explicit start and the days-based default.
         """
         # Source × frequency validation. Validates before _with_source so
         # the route layer's @map_errors turns a ValueError into a clean
@@ -1224,25 +1208,37 @@ class DataFetcherManager:
                 f"supported: {sorted(valid_freqs)}"
             )
 
-        result, name = self._with_source(
+        def fetch_history(legacy):
+            if slug == "ths" and freq_key == "d" and board_type in (None, "concept", "industry"):
+                rows, origin = self._with_failover(
+                    capability=DataCapability.THS_BOARD_DAILY,
+                    market="csi",
+                    op_label=f"THS board daily {board_code}",
+                    call=lambda f: f.get_board_history(
+                        board_code, days=days, start_date=start_date, end_date=end_date
+                    ),
+                    allow_none=True,
+                    return_source=True,
+                )
+                if rows:
+                    return rows, origin
+            return legacy.get_board_history(
+                board_code,
+                frequency=frequency,
+                days=days,
+                start_date=start_date,
+                end_date=end_date,
+                source=source,
+                board_type=board_type,
+            ), legacy.name
+
+        return self._with_source(
             source=source,
             capability=DataCapability.STOCK_BOARD,
             market="csi",
             op_label=f"board K-line {board_code} ({source})",
-            call=lambda f: (
-                f.get_board_history(
-                    board_code,
-                    frequency=frequency,
-                    days=days,
-                    start_date=start_date,
-                    end_date=end_date,
-                    source=source,
-                    board_type=board_type,
-                ),
-                f.name,
-            ),
+            call=fetch_history,
         )
-        return result, name
 
     def get_board_realtime(
         self,
@@ -1251,32 +1247,50 @@ class DataFetcherManager:
         *,
         board_type: str | None = None,
     ) -> tuple[dict, str]:
-        """Get board-level realtime quote from the named source (source-routed).
+        """Prefer the complete THS quote. A failed THS request can use a basic snapshot."""
 
-        No failover — board classification systems differ across sources.
-        Currently only ThsFetcher implements ``get_board_realtime``; other
-        sources fail fast with a ``ValueError`` (not AttributeError) — the
-        route layer maps that to 400/422 with a clear ``unsupported``
-        error instead of letting a 500 leak.
+        def basic_quote():
+            return self._with_failover(
+                capability=DataCapability.THS_BOARD_SNAPSHOT,
+                market="csi",
+                op_label=f"THS board basic quote {board_code}",
+                call=lambda f: f.get_board_realtime(board_code),
+                allow_none=True,
+                return_source=True,
+            )
 
-        ``method_name="get_board_realtime"`` triggers the
-        capability-flag/method-implementation pre-check in
-        :meth:`_with_source`. A fetcher that declares STOCK_BOARD but
-        doesn't implement the method (today: EastMoneyFetcher, ZhituFetcher)
-        raises ValueError before the call lambda runs.
+        def fetch_quote(legacy):
+            if self._derive_slug(source) != "ths" or board_type not in (
+                None,
+                "concept",
+                "industry",
+            ):
+                return legacy.get_board_realtime(board_code, board_type=board_type), legacy.name
+            try:
+                quote = legacy.get_board_realtime(board_code, board_type=board_type)
+            except DataFetchError:
+                fallback, origin = basic_quote()
+                if fallback:
+                    return fallback, origin
+                raise
+            # An otherwise valid detail page can carry only board identity.
+            # Preserve any actual quote, including breadth-only data and zeros.
+            if not quote or not any(
+                value is not None
+                for key, value in quote.items()
+                if key not in ("cid", "board_code", "board_name")
+            ):
+                fallback, origin = basic_quote()
+                if fallback:
+                    return fallback, origin
+            return quote, legacy.name
 
-        ``board_type`` is plumbed through to the fetcher so the
-        concept/industry decision is data-driven (via the stock_board
-        cache) rather than magic-string-based (legacy ``"881"`` prefix).
-        When the caller passes None, the fetcher does a one-shot
-        ``get_board_metadata`` fallback — see ThsFetcher for details.
-        """
         return self._with_source(
             source=source,
             capability=DataCapability.STOCK_BOARD,
             market="csi",
             op_label=f"board realtime {board_code} ({source})",
-            call=lambda f: (f.get_board_realtime(board_code, board_type=board_type), f.name),
+            call=fetch_quote,
             method_name="get_board_realtime",
         )
 

@@ -1722,6 +1722,21 @@ def resolve_ths_platecode(ths_cid: str) -> str | None:
     return row["platecode"] if row else None
 
 
+def get_mapped_ths_board_name(platecode: str) -> str | None:
+    """Return a name (possibly empty) only for a confirmed public THS platecode."""
+    if not _is_ths_platecode(platecode):
+        return None
+    meta = get_board_metadata(platecode, "ths")
+    cached_name = (meta or {}).get("name") or ""
+    if meta and _is_ths_cid(meta["ths_cid"]):
+        return cached_name
+    row = get_connection().execute(
+        "SELECT name FROM ths_board_id_map WHERE platecode = ? ORDER BY observed_at DESC LIMIT 1",
+        (platecode,),
+    ).fetchone()
+    return (cached_name or row["name"] or "") if row else None
+
+
 def get_ths_board_id_map_rows() -> list[dict[str, Any]]:
     """All mappings ordered by cid (CSV export / tool / test use)."""
     init_schema()

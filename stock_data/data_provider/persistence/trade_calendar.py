@@ -196,3 +196,12 @@ def get_covered_trade_date_on_or_before(date_str: str) -> str | None:
     if last_date.weekday() == 4 and day <= last_date + timedelta(days=2):
         return resolved
     return None
+
+
+def cached_trade_dates_in_range(start: str, end: str) -> set[str]:
+    """Known trading sessions in an inclusive ISO date range."""
+    init_schema()
+    rows = get_connection().execute(
+        "SELECT trade_date FROM trade_calendar WHERE trade_date BETWEEN ? AND ?", (start, end)
+    )
+    return {row[0] for row in rows}

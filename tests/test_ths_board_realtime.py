@@ -302,7 +302,7 @@ def test_manager_get_board_realtime_routes_to_source():
     from stock_data.data_provider.base import DataCapability
     from stock_data.data_provider.manager import DataFetcherManager
 
-    mgr = DataFetcherManager.__new__(DataFetcherManager)
+    mgr = DataFetcherManager()
 
     captured = {}
 

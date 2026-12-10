@@ -1,26 +1,53 @@
-"""Fuyao stock news timeline REST API fetcher."""
+"""Fuyao stock news and THS board price REST API fetcher."""
 
+import math
 import os
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 
 import requests
 
 from ..base import BaseFetcher, DataCapability, DataFetchError
-from ..utils.market_time import SHANGHAI_TZ
+from ..persistence import board, trade_calendar
+from ..utils.market_time import SHANGHAI_TZ, shanghai_today
 from ..utils.normalize import code_to_exchange, normalize_stock_code
 from ..utils.url_helpers import source_domain
 
 _STOCK_NEWS_URL = "https://fuyao.aicubes.cn/api/news/stock/timeline-list"
+_INDEX_PRICES_URL = "https://fuyao.aicubes.cn/api/a-share-index/prices"
 _MAX_NEWS_PAGES = 100
 
 
+def _local_date(timestamp_ms: int) -> date:
+    if type(timestamp_ms) is not int:
+        raise DataFetchError("Fuyao returned an invalid market timestamp")
+    try:
+        return datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).date()
+    except (OverflowError, OSError, ValueError):
+        raise DataFetchError("Fuyao returned an invalid market timestamp") from None
+
+
+def _number(item: dict, field: str) -> int | float:
+    value = item.get(field)
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise DataFetchError(f"Fuyao returned invalid {field}")
+    if field.endswith("_price") and value <= 0:
+        raise DataFetchError(f"Fuyao returned nonpositive {field}")
+    if field in ("volume", "turnover") and value < 0:
+        raise DataFetchError(f"Fuyao returned negative {field}")
+    return value
+
+
 class FuyaoFetcher(BaseFetcher):
-    """Token-backed provider for per-stock news."""
+    """Token-backed provider for stock news and THS board prices."""
 
     name = "FuyaoFetcher"
     priority = int(os.getenv("FUYAO_PRIORITY", "7"))
     supported_markets = {"csi"}
-    supported_data_types = DataCapability.STOCK_NEWS
+    supported_data_types = (
+        DataCapability.STOCK_NEWS
+        | DataCapability.THS_BOARD_DAILY
+        | DataCapability.THS_BOARD_SNAPSHOT
+    )
 
     def __init__(self) -> None:
         self._token = os.getenv("FUYAO_TOKEN", "").strip()
@@ -34,34 +61,139 @@ class FuyaoFetcher(BaseFetcher):
     def _normalize_data(self, df, stock_code):
         raise DataFetchError("FuyaoFetcher does not support historical K-line data")
 
-    def _fetch_news_page(self, thscode: str, offset: str, size: int) -> dict:
+    def _request(self, url: str, params: dict, label: str):
+        if not self.is_available():
+            raise DataFetchError("FUYAO_TOKEN is not set")
         try:
             response = requests.get(
-                _STOCK_NEWS_URL,
-                params={"thscode": thscode, "offset": offset, "size": size},
+                url,
+                params=params,
                 headers={"X-api-key": self._token},
                 timeout=10,
                 allow_redirects=False,
             )
         except requests.Timeout:
-            raise DataFetchError("Fuyao stock news request timed out") from None
+            raise DataFetchError(f"Fuyao {label} request timed out") from None
         except requests.RequestException:
-            raise DataFetchError("Fuyao stock news request failed") from None
+            raise DataFetchError(f"Fuyao {label} request failed") from None
 
         if response.status_code != 200:
-            raise DataFetchError(f"Fuyao stock news HTTP {response.status_code}")
+            raise DataFetchError(f"Fuyao {label} HTTP {response.status_code}")
 
         try:
             payload = response.json()
         except ValueError:
-            raise DataFetchError("Fuyao stock news returned invalid JSON") from None
+            raise DataFetchError(f"Fuyao {label} returned invalid JSON") from None
         code = payload.get("code") if isinstance(payload, dict) else None
         if type(code) is not int:
-            raise DataFetchError("Fuyao stock news returned an invalid response code")
+            raise DataFetchError(f"Fuyao {label} returned an invalid response code")
         if code != 0:
-            raise DataFetchError(f"Fuyao stock news business code {code}")
+            raise DataFetchError(f"Fuyao {label} business code {code}")
 
-        page = payload.get("data")
+        return payload.get("data")
+
+    def _price_data(self, path: str, params: dict) -> dict:
+        data = self._request(f"{_INDEX_PRICES_URL}/{path}", params, f"board {path}")
+        if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+            raise DataFetchError(f"Fuyao board {path} returned invalid data")
+        return data
+
+    def get_board_history(
+        self,
+        board_code: str,
+        frequency: str = "d",
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        days: int = 30,
+    ) -> list[dict]:
+        from .ths_fetcher import _resolve_ths_date_range
+
+        if (frequency or "d").lower() != "d":
+            return []
+        start, end = _resolve_ths_date_range(start_date, end_date, days)
+        today = date.fromisoformat(shanghai_today())
+        try:
+            oldest = today.replace(year=today.year - 5)
+        except ValueError:  # February 29 in the query year
+            oldest = today.replace(year=today.year - 5, day=28)
+        if (
+            not oldest <= start <= end <= today
+            or board.get_mapped_ths_board_name(board_code) is None
+        ):
+            return []
+        thscode = f"{board_code}.TI"
+        start_at = datetime.combine(start, time.min, SHANGHAI_TZ)
+        next_day = datetime.combine(end + timedelta(days=1), time.min, SHANGHAI_TZ)
+        data = self._price_data(
+            "historical",
+            {
+                "thscode": thscode,
+                "interval": "1d",
+                "start": int(start_at.timestamp()) * 1000,
+                "end": int(next_day.timestamp()) * 1000 - 1,
+            },
+        )
+        if data.get("thscode", thscode) != thscode or data.get("interval", "1d") != "1d":
+            raise DataFetchError("Fuyao returned a different series")
+        rows = {}
+        for item in data["item"]:
+            day = _local_date(item.get("date_ms") if isinstance(item, dict) else None)
+            if not start <= day <= end:
+                continue
+            key = day.isoformat()
+            if key in rows:
+                raise DataFetchError("Fuyao returned duplicate daily bars")
+            rows[key] = {
+                "date": key,
+                "frequency": "d",
+                "open": _number(item, "open_price"),
+                "high": _number(item, "high_price"),
+                "low": _number(item, "low_price"),
+                "close": _number(item, "close_price"),
+                "volume": _number(item, "volume"),
+                "amount": _number(item, "turnover"),
+            }
+        if not rows:
+            return []
+        sessions = trade_calendar.cached_trade_dates_in_range(start.isoformat(), end.isoformat())
+        if not sessions.issubset(rows):
+            raise DataFetchError("Fuyao daily bars omit a cached trading session")
+        return [rows[key] for key in sorted(rows)]
+
+    def get_board_realtime(self, board_code: str) -> dict | None:
+        board_name = board.get_mapped_ths_board_name(board_code)
+        if board_name is None:
+            return None
+        thscode = f"{board_code}.TI"
+        data = self._price_data("snapshot", {"thscodes": thscode})
+        items = data["item"]
+        if len(items) != 1 or not isinstance(items[0], dict) or items[0].get("thscode") != thscode:
+            return None
+        day = _local_date(data.get("timestamp")).isoformat()
+        today = shanghai_today()
+        if day != today and day != trade_calendar.get_covered_trade_date_on_or_before(today):
+            raise DataFetchError("Fuyao board snapshot is outside the latest session")
+        item = items[0]
+        return {
+            "board_code": board_code,
+            "board_name": board_name,
+            "price": _number(item, "last_price"),
+            "open": _number(item, "open_price"),
+            "high": _number(item, "high_price"),
+            "low": _number(item, "low_price"),
+            "prev_close": _number(item, "prev_price"),
+            "change_amount": _number(item, "price_change"),
+            "change_pct": _number(item, "price_change_ratio_pct"),
+            # Match the THS internal quote contract used by all three consumers.
+            "volume": int(_number(item, "volume") // 1_000_000),
+            "amount": _number(item, "turnover") / 100_000_000,
+        }
+
+    def _fetch_news_page(self, thscode: str, offset: str, size: int) -> dict:
+        page = self._request(
+            _STOCK_NEWS_URL, {"thscode": thscode, "offset": offset, "size": size}, "stock news"
+        )
         if (
             not isinstance(page, dict)
             or not isinstance(page.get("items"), list)

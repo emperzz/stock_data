@@ -664,13 +664,19 @@ the membership for both forward and reverse lookups.
 If EastMoney constituent pagination is incomplete, the service preserves the
 existing snapshot. A membership-only request can still use that cached list.
 
-This endpoint returns three source fields:
+Three fields describe the source of the memberships.
+
 - `query_source` — the user-supplied `?source=` value (canonicalized)
 - `data_source` — the fetcher label on cache miss or `"persistence"` on cache hit
 - `effective_source` — the fetcher that actually served. Since there is no
   cross-source fallback it always equals `query_source`; it only
   distinguishes legs within one source (THS AJAX <=50 / F10 >50). On a
   persistence hit it reports the row's own source (it used to hardcode `"ths"`).
+
+With `source=ths&include_quote=true`, the separate `quote_source` identifies the
+provider of the board-level quote. It uses the same complete-THS-first order as
+`/boards/{code}/quote`. The nested `board.volume` is integer 万手 and
+`board.amount` is 亿元. Member quotes and membership retain their own sources.
 
 **Parameters for `GET /stocks/{stock_code}/boards`:**
 | Parameter | Type | Default | Description |
@@ -731,8 +737,17 @@ parser handles both surfaces.
 | `frequency` | string | `d` | K-line frequency. Validated against the selected source: THS supports all 8 listed frequencies; EastMoney supports the same set except `1m`. |
 | `start_date` | string | null | Start date (YYYY-MM-DD). Range width is capped at 800 days; exceeds → 400 `date_range_too_wide`. |
 | `end_date` | string | null | End date (YYYY-MM-DD). Defaults to today. |
-| `days` | int | 30 | Days (used when `start_date` is not given). 1-800. |
-| `board_type` | string | null | **Required** when `source=ths` (`concept` or `industry` — ThsFetcher uses two incompatible code systems; 422 if missing). Ignored for `eastmoney`. |
+| `days` | int | 30 (800 for 1m) | Default window width, 1–800. THS uses the earlier of `start_date` and `end_date - days`. |
+| `board_type` | string | null | Optional THS classification, `concept` or `industry`. The THS path can resolve it from the board cache. |
+
+For `source=ths&frequency=d`, the manager tries `FuyaoFetcher` for a confirmed
+public THS platecode when the **entire resolved window** falls within the rolling
+five years ending today in Asia/Shanghai. Public code `886042` is sent as
+`886042.TI`. Its web CID is `307940`. An ineligible window, missing mapping,
+unavailable provider, invalid or empty series, or a missing known trading session
+routes the original request to `ThsFetcher`. Weekly, monthly and minute bars use
+the existing THS path. The response `source` is the serving fetcher. Daily volume
+is in shares and amount in yuan. [Fuyao index prices](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/)
 
 **Source-specific subtype values:**
 
@@ -874,20 +889,25 @@ A board-membership refresh is visible on the very next request.
 GET /api/v1/boards/{board_code}/quote
 ```
 
-THS only (`get_board_realtime`, q.10jqka concept page). No `?source=`
-param — the only implementation is hard-coded. `board_type` is resolved
-from the SQLite board cache; a cache miss returns `422 board_type_unresolved`
-(run a board-list refresh first).
+The route uses the public THS platecode and resolves the board type from SQLite.
+A cache miss returns `422 board_type_unresolved`. It tries the full THS quote
+first. On upstream failure a mapped board can use a Fuyao basic snapshot
+with OHLC, previous close, point and percentage change, volume (integer 万手)
+and amount (元). Net inflow, advance/decline counts and rank are nullable.
+The response uses one provider's snapshot and identifies it in `source`.
+The Fuyao timestamp must be dated today in Shanghai or match the most recent
+trading day confirmed by the local calendar for today.
+Fuyao requires `FUYAO_TOKEN` and is skipped when `FUYAO_ENABLED=false`.
 
 ```json
 {
   "code": "885595",
   "board_name": "互联网服务",
-  "source": "ths",
+  "source": "ThsFetcher",
   "price": 1850.5, "change_pct": 2.35, "change_amount": 42.3,
   "open": 1810.0, "high": 1860.0, "low": 1805.0, "prev_close": 1808.2,
-  "volume": 52000000, "amount": 95800000000.0,
-  "net_inflow": 1500000000.0, "up_count": 45, "down_count": 12, "rank": 3
+  "volume": 5200, "amount": 95800000000.0,
+  "net_inflow": 15.0, "up_count": 45, "down_count": 12, "rank": "3/389"
 }
 ```
 
@@ -2653,11 +2673,9 @@ platecodes (885xxx concept / 881xxx industry). Mirrors the
 `ok` here means "at least one of `quote` / `features` succeeded"; entry-level
 health is encoded by which `errors{}` keys are null.
 
-**Source:** fixed to `ths` (only fetcher implementing `get_board_realtime`;
-board codes are source-specific so cross-source fan-out would force callers
-to send one platecode per source anyway). `board_type` is auto-detected;
-`ThsFetcher` resolves it from the `stock_board` cache with an internal
-fallback.
+Board codes use the THS namespace. The manager tries the complete THS quote
+first and can fall back to a Fuyao basic snapshot. The THS fetcher resolves
+`board_type` from the board cache.
 
 **Frequency translation note:** the public `frequency` string (`"5m"`) is
 passed verbatim to `manager.get_board_history` — the board K-line path

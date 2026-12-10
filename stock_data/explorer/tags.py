@@ -41,6 +41,8 @@ CAPABILITY_LABELS: dict[str, dict[str, str]] = {
     "INDEX_REALTIME_QUOTE": {"label": "指数实时", "icon": "📊"},
     "STOCK_LIST": {"label": "股票列表", "icon": "📋"},
     "TRADE_CALENDAR": {"label": "交易日历", "icon": "📅"},
+    "THS_BOARD_DAILY": {"label": "同花顺板块日线", "icon": "📈"},
+    "THS_BOARD_SNAPSHOT": {"label": "同花顺板块基础行情", "icon": "📈"},
     "STOCK_BOARD": {"label": "板块", "icon": "🏷"},
     "STOCK_ZT_POOL": {"label": "涨跌停股池", "icon": "🚦"},
     "STOCK_ZT_REASON": {"label": "涨停原因", "icon": "💡"},

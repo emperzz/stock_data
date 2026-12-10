@@ -1528,7 +1528,7 @@ def _build_three_index_quotes_block(
 
 
 def _build_minimal_quote_from_board_dict(q: dict) -> MinimalQuote:
-    """Map a ThsFetcher.get_board_realtime dict to MinimalQuote.
+    """Map a THS board quote to MinimalQuote.
 
     THS upstream returns volume in 万手 (matches ``volume_unit``) and
     amount in 亿元 — multiplied by 1e8 here to align with the rest
@@ -1536,7 +1536,7 @@ def _build_minimal_quote_from_board_dict(q: dict) -> MinimalQuote:
     /boards/{code}/quote route does the same conversion). The 8
     stock-only fields (turnover / amplitude / valuation / 涨跌停)
     stay None; the 4 board-only fields (up_count / down_count /
-    net_inflow / rank) are populated.
+    net_inflow / rank) are populated when the serving provider supplies them.
     """
     raw_amount = q.get("amount")
     return MinimalQuote(
@@ -1549,7 +1549,7 @@ def _build_minimal_quote_from_board_dict(q: dict) -> MinimalQuote:
         prev_close=q.get("prev_close"),
         volume=q.get("volume"),  # THS upstream uses safe_int → int | None; pass-through
         volume_unit="wan_shou",
-        amount=(raw_amount * 1e8) if raw_amount is not None else None,
+        amount=round(raw_amount * 1e8, 2) if raw_amount is not None else None,
         up_count=q.get("up_count"),
         down_count=q.get("down_count"),
         net_inflow=q.get("net_inflow"),  # board upstream already 亿元; pass-through
@@ -1643,11 +1643,8 @@ def post_boards_batch_profile(
 ) -> Response:
     """Per-board fan-out: minimal realtime quote + computed features at one frequency.
 
-    Source is fixed to THS (only fetcher implementing ``get_board_realtime``;
-    board codes are source-specific so cross-source fan-out would force
-    callers to send one platecode per source anyway). ``board_type`` is
-    NOT exposed to the caller — ``ThsFetcher.get_board_realtime`` resolves
-    it from the stock_board cache with an internal fallback. Per-board
+    Board codes use the THS namespace. The manager prefers the complete THS
+    quote and can use a mapped Fuyao basic snapshot on failure. Per-board
     failures land in ``boards[i].errors{}``; the rest of the response is
     still emitted. **No composite cache layer** (spec §5) — fetcher-level
     TTLs already cover N+1; this layer would only add a stale-risk window.
