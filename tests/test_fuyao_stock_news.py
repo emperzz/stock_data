@@ -23,6 +23,7 @@ _FUYAO_RESULT = {
     "publish_date": "2024-01-01",
     "publish_time": "2024-01-01 00:00:00",
     "media_name": "证券时报网",
+    "summary": "摘要",
 }
 
 
@@ -195,7 +196,9 @@ def test_stock_news_deduplicates_ids_and_preserves_cursor(news_manager, fuyao_ht
         _page(
             [
                 _item(title="duplicate"),
-                _item("1_456", title="无时间和来源", publish_time_ms=None, source=None),
+                _item(
+                    "1_456", title="无时间和来源", publish_time_ms=None, source=None, summary=None
+                ),
                 _item("1_789"),
             ],
             offset="unused",
@@ -212,6 +215,7 @@ def test_stock_news_deduplicates_ids_and_preserves_cursor(news_manager, fuyao_ht
             "publish_time": "",
             "publish_date": "",
             "media_name": "",
+            "summary": "",
         },
     ]
     assert [call.kwargs["params"]["offset"] for call in fuyao_http.call_args_list] == [

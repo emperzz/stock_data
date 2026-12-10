@@ -1604,6 +1604,7 @@ class StockNewsItem(BaseModel):
         ),
     )
     media_name: str = Field(default="")
+    summary: str = Field(default="", description="新闻摘要，上游未提供时为空字符串")
 
 
 class StockNewsResponse(BaseModel):

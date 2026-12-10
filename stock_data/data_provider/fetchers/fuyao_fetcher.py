@@ -113,6 +113,7 @@ class FuyaoFetcher(BaseFetcher):
         title = item.get("title")
         url = item.get("jump_url")
         publisher = item.get("source")
+        summary = item.get("summary")
         if not isinstance(title, str) or not isinstance(url, str):
             raise DataFetchError("Fuyao stock news item has an invalid title or URL")
 
@@ -134,4 +135,5 @@ class FuyaoFetcher(BaseFetcher):
             "media_name": publisher if isinstance(publisher, str) else "",
             "publish_time": publish_time,
             "publish_date": publish_time[:10],
+            "summary": summary if isinstance(summary, str) else "",
         }

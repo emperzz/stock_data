@@ -26,7 +26,10 @@ def _make_fake_manager(items=None, source="EastMoneyFetcher"):
     return mgr
 
 
-def test_endpoint_returns_news(client):
+@pytest.mark.parametrize(
+    ("code", "source"), [("600519", "EastMoneyFetcher"), ("300033", "ThsFetcher")]
+)
+def test_endpoint_returns_news(client, code, source):
     fake_items = [
         {
             "title": "T1",
@@ -38,16 +41,18 @@ def test_endpoint_returns_news(client):
         }
     ]
     with patch(
-        "stock_data.api.routes.news.get_manager", return_value=_make_fake_manager(items=fake_items)
+        "stock_data.api.routes.news.get_manager",
+        return_value=_make_fake_manager(items=fake_items, source=source),
     ):
-        resp = client.get("/api/v1/stocks/600519/news?limit=10")
+        resp = client.get(f"/api/v1/stocks/{code}/news?limit=10")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["code"] == "600519"
+    assert body["code"] == code
     assert len(body["data"]) == 1
     assert body["data"][0]["title"] == "T1"
     assert body["data"][0]["publish_time"] == "2026-07-02 10:46:27"
-    assert body["source"] == "EastMoneyFetcher"
+    assert body["data"][0]["summary"] == ""
+    assert body["source"] == source
     assert body["limit"] == 10
     assert body["total"] == 1
 

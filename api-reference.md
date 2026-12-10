@@ -346,6 +346,10 @@ applying `limit`. It uses the publisher as `media_name` and converts the
 publication timestamp to Shanghai local time. A failed continuation page
 or a repeated cursor triggers failover. [Fuyao stock news API](https://fuyao.aicubes.cn/docs/api-reference/news-stock-timeline/)
 
+Each item includes a string `summary`. Fuyao passes through the upstream
+summary. Items from the current EastMoney and THS feeds, and any item whose
+upstream omits the summary or returns null, use an empty string.
+
 Responses are cached in-process by stock code and `limit` for 300 seconds
 by default (`CACHE_TTL_NEWS_SEARCH`). This endpoint takes a stock code
 directly. `/news/search` takes a keyword or stock name.
@@ -364,7 +368,8 @@ directly. `/news/search` takes a keyword or stock name.
       "publish_date": "2026-05-20",
       "publish_time": "2026-05-20 09:31:00",
       "source_domain": "finance.eastmoney.com",
-      "media_name": "CMS"
+      "media_name": "CMS",
+      "summary": ""
     }
   ],
   "total": 20,
