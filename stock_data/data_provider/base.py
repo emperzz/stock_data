@@ -209,6 +209,9 @@ class DataCapability(Flag):
     STOCK_TICK = auto()  # 个股逐笔成交（某交易日全日快照序列，Zhitu 单源，spec 2026-10-12）
     THS_BOARD_DAILY = auto()  # Optional daily prices for mapped public THS boards
     THS_BOARD_SNAPSHOT = auto()  # Basic quote without breadth, flow or rank
+    FUYAO_BOARD_CATALOG = auto()
+    FUYAO_BOARD_CONSTITUENTS = auto()
+    FUYAO_STOCK_MEMBERSHIPS = auto()
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -263,6 +266,9 @@ CAPABILITY_TO_METHOD: dict[DataCapability, str] = {
     DataCapability.STOCK_TICK: "get_tick_trades",
     DataCapability.THS_BOARD_DAILY: "get_board_history",
     DataCapability.THS_BOARD_SNAPSHOT: "get_board_realtime",
+    DataCapability.FUYAO_BOARD_CATALOG: "get_fuyao_board_catalog",
+    DataCapability.FUYAO_BOARD_CONSTITUENTS: "get_fuyao_board_constituents",
+    DataCapability.FUYAO_STOCK_MEMBERSHIPS: "get_fuyao_stock_memberships",
 }
 
 

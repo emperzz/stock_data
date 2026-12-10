@@ -1,5 +1,7 @@
 """Integration tests for GET /control/api-manifest."""
 
+from unittest.mock import Mock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -158,6 +160,29 @@ class TestManifestFetchersField:
             for ep in sec["endpoints"]:
                 assert "fetchers" in ep, f"endpoint {ep['path']} missing fetchers field"
                 assert isinstance(ep["fetchers"], list)
+
+    def test_disabled_fuyao_board_probe_does_not_contact_provider(self, client, monkeypatch):
+        from stock_data.data_provider import FuyaoFetcher
+        from stock_data.data_provider.manager import DataFetcherManager
+
+        monkeypatch.setenv("FUYAO_ENABLED", "false")
+        monkeypatch.setenv("FUYAO_TOKEN", "test-token")
+        monkeypatch.setattr(client.app.state, "manager", DataFetcherManager(), raising=False)
+        monkeypatch.setattr(
+            "stock_data.explorer.manifest.get_builtin_fetcher_classes", lambda: [FuyaoFetcher]
+        )
+        http = Mock(side_effect=AssertionError("Unexpected Fuyao request"))
+        monkeypatch.setattr("requests.get", http)
+
+        res = client.post(
+            "/control/fetcher-test",
+            json={"fetcher": "FuyaoFetcher", "method": "get_fuyao_board_catalog", "kwargs": {}},
+        )
+
+        assert res.status_code == 200
+        assert res.json()["ok"] is False
+        assert "FUYAO_ENABLED" in res.json()["error"]["message"]
+        http.assert_not_called()
 
     def test_kline_endpoint_has_expected_fetchers(self):
         m = self._manifest()

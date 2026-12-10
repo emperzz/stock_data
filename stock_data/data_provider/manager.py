@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 
 import pandas as pd
 
-from .base import BaseFetcher, DataCapability, DataFetchError
+from .base import CAPABILITY_TO_METHOD, BaseFetcher, DataCapability, DataFetchError
 from .core.types import (
     KLINE_CIRCUIT_BREAKER,
     QUOTE_LIST_CIRCUIT_BREAKER,
@@ -1166,6 +1166,33 @@ class DataFetcherManager:
             call=lambda f: (f.get_stock_boards(stock_code, source=source), f.name),
         )
         return result, name
+
+    def _read_fuyao_boards(self, capability: DataCapability, **kwargs) -> list[dict]:
+        _raise_if_disabled("fuyao")
+        if not self._filter_by_capability("csi", capability):
+            raise DataFetchError("Fuyao board data unavailable. Check FUYAO_TOKEN.")
+        method = CAPABILITY_TO_METHOD[capability]
+        return self._with_source(
+            source="fuyao",
+            capability=capability,
+            market="csi",
+            op_label=method,
+            call=lambda f: getattr(f, method)(**kwargs),
+            method_name=method,
+        )
+
+    def get_fuyao_board_catalog(self, tag: str) -> list[dict]:
+        return self._read_fuyao_boards(DataCapability.FUYAO_BOARD_CATALOG, tag=tag)
+
+    def get_fuyao_board_constituents(self, board_code: str) -> list[dict]:
+        return self._read_fuyao_boards(
+            DataCapability.FUYAO_BOARD_CONSTITUENTS, board_code=board_code
+        )
+
+    def get_fuyao_stock_memberships(self, stock_codes: str, tag: str | None) -> list[dict]:
+        return self._read_fuyao_boards(
+            DataCapability.FUYAO_STOCK_MEMBERSHIPS, stock_codes=stock_codes, tag=tag
+        )
 
     def get_board_history(
         self,

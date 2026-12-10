@@ -1,7 +1,13 @@
-"""Fuyao stock news and THS board price REST API fetcher."""
+"""Fuyao REST adapter for stock news, board prices and board relationships.
+
+Index catalog accepts one tag per call. Constituents use a public .TI code.
+Reverse relationships use at most 100 exchange-suffixed stocks per request
+and return a separate group for every requested stock, including empty groups.
+"""
 
 import math
 import os
+import re
 from datetime import date, datetime, time, timedelta
 
 import requests
@@ -13,7 +19,9 @@ from ..utils.normalize import code_to_exchange, normalize_stock_code
 from ..utils.url_helpers import source_domain
 
 _STOCK_NEWS_URL = "https://fuyao.aicubes.cn/api/news/stock/timeline-list"
-_INDEX_PRICES_URL = "https://fuyao.aicubes.cn/api/a-share-index/prices"
+_INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
+_BOARD_TAGS = {"cn_concept", "industry", "region", "tszs"}
+_REVERSE_BATCH_SIZE = 100
 _MAX_NEWS_PAGES = 100
 
 
@@ -37,6 +45,43 @@ def _number(item: dict, field: str) -> int | float:
     return value
 
 
+def _stock_thscode(symbol: str) -> str:
+    code = normalize_stock_code(symbol)
+    exchange = code_to_exchange(code)
+    if exchange is None or not code.isascii():
+        raise ValueError(f"Invalid A-share stock code: {symbol!r}")
+    thscode = f"{code}.{exchange}"
+    aliases = (code, thscode, f"{exchange}{code}", f"{code}.SS" if exchange == "SH" else thscode)
+    if symbol.strip().upper() not in aliases:
+        raise ValueError(f"Stock exchange does not match the code: {symbol!r}")
+    return thscode
+
+
+def _named_board_rows(items: list, tag: str | None) -> list[dict]:
+    rows = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise DataFetchError("Fuyao returned an invalid board row")
+        thscode = item.get("thscode")
+        name = item.get("name")
+        row_tag = item.get("type") if "type" in item else tag
+        if (
+            not isinstance(thscode, str)
+            or not re.fullmatch(r"[0-9]{6}\.TI", thscode)
+            or not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(row_tag, str)
+            or row_tag not in _BOARD_TAGS
+            or (tag is not None and row_tag != tag)
+        ):
+            raise DataFetchError("Fuyao returned an invalid board identity or tag")
+        code = thscode[:-3]
+        row = {"board_code": code, "name": name.strip(), "tag": row_tag}
+        if rows.setdefault((code, row_tag), row) != row:
+            raise DataFetchError("Fuyao returned conflicting board names")
+    return list(rows.values())
+
+
 class FuyaoFetcher(BaseFetcher):
     """Token-backed provider for stock news and THS board prices."""
 
@@ -47,6 +92,9 @@ class FuyaoFetcher(BaseFetcher):
         DataCapability.STOCK_NEWS
         | DataCapability.THS_BOARD_DAILY
         | DataCapability.THS_BOARD_SNAPSHOT
+        | DataCapability.FUYAO_BOARD_CATALOG
+        | DataCapability.FUYAO_BOARD_CONSTITUENTS
+        | DataCapability.FUYAO_STOCK_MEMBERSHIPS
     )
 
     def __init__(self) -> None:
@@ -92,11 +140,87 @@ class FuyaoFetcher(BaseFetcher):
 
         return payload.get("data")
 
-    def _price_data(self, path: str, params: dict) -> dict:
-        data = self._request(f"{_INDEX_PRICES_URL}/{path}", params, f"board {path}")
+    def _index_data(self, path: str, params: dict, label: str) -> dict:
+        data = self._request(f"{_INDEX_URL}/{path}", params, f"board {label}")
         if not isinstance(data, dict) or not isinstance(data.get("item"), list):
-            raise DataFetchError(f"Fuyao board {path} returned invalid data")
+            raise DataFetchError(f"Fuyao board {label} returned invalid data")
         return data
+
+    def _relationship_data(self, path: str, params: dict, label: str) -> dict:
+        # Explorer can instantiate a provider outside the manager.
+        if not self.is_enabled():
+            raise DataFetchError(f"Fuyao disabled by {self.enabled_env_var()}=false")
+        return self._index_data(path, params, label)
+
+    def get_fuyao_board_catalog(self, tag: str = "cn_concept") -> list[dict]:
+        """Read the Fuyao catalog for a single tag, with no THS cache writes."""
+        if tag not in _BOARD_TAGS:
+            raise ValueError(f"Unknown Fuyao board tag: {tag!r}")
+        data = self._relationship_data("catalog/ths-index-list", {"tag": tag}, "catalog")
+        return _named_board_rows(data["item"], tag)
+
+    def get_fuyao_board_constituents(self, board_code: str) -> list[dict]:
+        """Read the raw components of one Fuyao .TI index."""
+        if not re.fullmatch(r"[0-9]{6}", board_code):
+            raise ValueError("Expected a six-digit THS public board code")
+        thscode = f"{board_code}.TI"
+        data = self._relationship_data(
+            "constituents/ths-stock-list", {"thscode": thscode}, "constituents"
+        )
+        if data.get("thscode", thscode) != thscode:
+            raise DataFetchError("Fuyao returned constituents for a different board")
+
+        rows = {}
+        for item in data["item"]:
+            if not isinstance(item, dict):
+                raise DataFetchError("Fuyao returned an invalid constituent")
+            symbol, name, ticker = item.get("thscode"), item.get("name"), item.get("ticker")
+            if not isinstance(symbol, str) or not isinstance(name, str) or not name.strip():
+                raise DataFetchError("Fuyao returned an invalid constituent")
+            try:
+                expected = _stock_thscode(symbol)
+            except ValueError:
+                raise DataFetchError("Fuyao returned an invalid constituent stock code") from None
+            code, exchange = expected.split(".")
+            if symbol != expected or ticker != code:
+                raise DataFetchError("Fuyao returned inconsistent constituent stock codes")
+            rows.setdefault(
+                code, {"stock_code": code, "stock_name": name.strip(), "exchange": exchange}
+            )
+        return list(rows.values())
+
+    def get_fuyao_stock_memberships(self, stock_codes: str, tag: str | None = None) -> list[dict]:
+        """Reverse lookup for comma-separated stock symbols, in first-seen order."""
+        if tag is not None and tag not in _BOARD_TAGS:
+            raise ValueError(f"Unknown Fuyao board tag: {tag!r}")
+        symbols = list(dict.fromkeys(_stock_thscode(code) for code in stock_codes.split(",")))
+        groups = []
+        for start in range(0, len(symbols), _REVERSE_BATCH_SIZE):
+            batch = symbols[start : start + _REVERSE_BATCH_SIZE]
+            params = {"thscode": ",".join(batch)}
+            if tag is not None:
+                params["type"] = tag
+            data = self._relationship_data(
+                "constituents/ths-index-list-by-stock", params, "stock memberships"
+            )
+            by_symbol = {}
+            for group in data["item"]:
+                symbol = group.get("thscode") if isinstance(group, dict) else None
+                if not isinstance(symbol, str) or symbol not in batch or symbol in by_symbol:
+                    raise DataFetchError("Fuyao returned an unexpected or duplicate stock group")
+                items = group.get("index_list")
+                if not isinstance(items, list) or any(
+                    not isinstance(item, dict) or "type" not in item for item in items
+                ):
+                    raise DataFetchError("Fuyao returned an invalid stock group")
+                by_symbol[symbol] = _named_board_rows(items, tag)
+            if len(by_symbol) != len(batch):
+                raise DataFetchError("Fuyao omitted a requested stock group")
+            groups.extend(
+                {"stock_code": symbol.split(".")[0], "boards": by_symbol[symbol]}
+                for symbol in batch
+            )
+        return groups
 
     def get_board_history(
         self,
@@ -125,14 +249,15 @@ class FuyaoFetcher(BaseFetcher):
         thscode = f"{board_code}.TI"
         start_at = datetime.combine(start, time.min, SHANGHAI_TZ)
         next_day = datetime.combine(end + timedelta(days=1), time.min, SHANGHAI_TZ)
-        data = self._price_data(
-            "historical",
+        data = self._index_data(
+            "prices/historical",
             {
                 "thscode": thscode,
                 "interval": "1d",
                 "start": int(start_at.timestamp()) * 1000,
                 "end": int(next_day.timestamp()) * 1000 - 1,
             },
+            "historical",
         )
         if data.get("thscode", thscode) != thscode or data.get("interval", "1d") != "1d":
             raise DataFetchError("Fuyao returned a different series")
@@ -166,7 +291,7 @@ class FuyaoFetcher(BaseFetcher):
         if board_name is None:
             return None
         thscode = f"{board_code}.TI"
-        data = self._price_data("snapshot", {"thscodes": thscode})
+        data = self._index_data("prices/snapshot", {"thscodes": thscode}, "snapshot")
         items = data["item"]
         if len(items) != 1 or not isinstance(items[0], dict) or items[0].get("thscode") != thscode:
             return None

@@ -420,6 +420,47 @@ class IntradayData(BaseModel):
     amount: float | None = Field(default=None, description="Amount")
 
 
+FuyaoBoardTag = Literal["cn_concept", "industry", "region", "tszs"]
+
+
+class FuyaoBoardEntry(BaseModel):
+    code: str
+    name: str
+    tag: FuyaoBoardTag
+    ths_cid: str | None = Field(description="Matching local THS CID, if verified")
+
+
+class FuyaoBoardCatalogResponse(BaseModel):
+    source: Literal["fuyao"] = "fuyao"
+    boards: list[FuyaoBoardEntry]
+
+
+class FuyaoConstituent(BaseModel):
+    code: str
+    name: str
+    exchange: Literal["SH", "SZ", "BJ"]
+
+
+class FuyaoBoardConstituentsResponse(BaseModel):
+    source: Literal["fuyao"] = "fuyao"
+    board_code: str
+    board_type: Literal["concept", "industry"]
+    status: Literal["returned", "empty", "unmapped"]
+    stocks: list[FuyaoConstituent]
+
+
+class FuyaoStockMembershipGroup(BaseModel):
+    stock_code: str
+    status: Literal["returned", "empty", "partial"]
+    omitted_count: int
+    boards: list[FuyaoBoardEntry]
+
+
+class FuyaoStockMembershipsResponse(BaseModel):
+    source: Literal["fuyao"] = "fuyao"
+    groups: list[FuyaoStockMembershipGroup]
+
+
 class BoardInfo(BaseModel):
     """Board information."""
 

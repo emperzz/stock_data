@@ -1747,6 +1747,33 @@ def get_ths_board_id_map_rows() -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+FUYAO_TAG_BY_THS_TYPE = {"concept": "cn_concept", "industry": "industry"}
+
+
+def match_fuyao_board(row: dict) -> str | None:
+    """Return the THS CID only when board identity and taxonomy agree."""
+    code = row["board_code"]
+    if row["tag"] not in FUYAO_TAG_BY_THS_TYPE.values():
+        return None
+    meta = get_board_metadata(code, "ths")
+    if (
+        meta is None
+        or FUYAO_TAG_BY_THS_TYPE.get(meta["board_type"]) != row["tag"]
+        or meta["name"].strip() != row["name"]
+    ):
+        return None
+
+    cid = meta["ths_cid"]
+    if not _is_ths_platecode(code) or not _is_ths_cid(cid):
+        return None
+    if meta["board_type"] == "industry":
+        return cid if cid == code else None
+    # THS can supply both identifiers in its catalog without populating the separate map.
+    if cid.startswith("3") and resolve_ths_platecode(cid) in (None, code):
+        return cid
+    return None
+
+
 def update_cached_boards(board_type: str, source: str, boards: list) -> int:
     """
     Replace cached boards metadata for a (board_type, source) pair.

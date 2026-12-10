@@ -20,6 +20,7 @@ from stock_data.data_provider import (
     ClsFetcher,  # CLS 早报 + 复盘
     CninfoFetcher,
     EastMoneyFetcher,
+    FuyaoFetcher,
     TencentFetcher,
     ThsFetcher,
     TushareFetcher,
@@ -44,6 +45,7 @@ _CONCRETE_FETCHERS = (
     ClsFetcher,
     CninfoFetcher,
     EastMoneyFetcher,
+    FuyaoFetcher,
     MyquantFetcher,
     TencentFetcher,
     ThsFetcher,

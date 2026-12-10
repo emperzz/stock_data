@@ -54,6 +54,13 @@ from ..schemas import (
     BoardSurgeItem,
     BoardSurgesResponse,
     ErrorResponse,
+    FuyaoBoardCatalogResponse,
+    FuyaoBoardConstituentsResponse,
+    FuyaoBoardEntry,
+    FuyaoBoardTag,
+    FuyaoConstituent,
+    FuyaoStockMembershipGroup,
+    FuyaoStockMembershipsResponse,
     KLineData,
     StockBoardInfo,
     StockBoardsResponse,
@@ -72,6 +79,101 @@ logger = logging.getLogger(__name__)
 # Canonical source/type sets — single source of truth in persistence.board
 _SOURCES = stock_board_cache.VALID_SOURCES
 _TYPES = stock_board_cache.VALID_BOARD_TYPES
+
+
+def _fuyao_board_entry(row: dict) -> FuyaoBoardEntry:
+    return FuyaoBoardEntry(
+        code=row["board_code"],
+        name=row["name"],
+        tag=row["tag"],
+        ths_cid=stock_board_cache.match_fuyao_board(row),
+    )
+
+
+@router.get("/boards/fuyao/catalog", response_model=FuyaoBoardCatalogResponse, tags=["boards"])
+@endpoint_meta(
+    summary="扶摇板块目录对账",
+    markets=["csi"],
+    capabilities=["FUYAO_BOARD_CATALOG"],
+)
+@map_errors
+def get_fuyao_board_catalog(tag: FuyaoBoardTag = "cn_concept") -> FuyaoBoardCatalogResponse:
+    """Read one catalog tag and report which rows match local THS metadata."""
+    rows = get_manager().get_fuyao_board_catalog(tag)
+    return FuyaoBoardCatalogResponse(boards=[_fuyao_board_entry(row) for row in rows])
+
+
+@router.get(
+    "/boards/fuyao/{board_code}/stocks",
+    response_model=FuyaoBoardConstituentsResponse,
+    tags=["boards"],
+)
+@endpoint_meta(
+    summary="扶摇已映射板块成分股",
+    markets=["csi"],
+    capabilities=["FUYAO_BOARD_CONSTITUENTS"],
+)
+@map_errors
+def get_fuyao_board_constituents(
+    board_code: str = Path(pattern=r"^[0-9]{6}$", description="THS public platecode"),
+    board_type: Literal["concept", "industry"] = Query(...),
+) -> FuyaoBoardConstituentsResponse:
+    """Read constituents for a board whose current Fuyao catalog row matches THS."""
+    manager = get_manager()
+    tag = stock_board_cache.FUYAO_TAG_BY_THS_TYPE[board_type]
+    match = next(
+        (row for row in manager.get_fuyao_board_catalog(tag) if row["board_code"] == board_code),
+        None,
+    )
+    if match is None or stock_board_cache.match_fuyao_board(match) is None:
+        return FuyaoBoardConstituentsResponse(
+            board_code=board_code, board_type=board_type, status="unmapped", stocks=[]
+        )
+
+    rows = manager.get_fuyao_board_constituents(board_code)
+    return FuyaoBoardConstituentsResponse(
+        board_code=board_code,
+        board_type=board_type,
+        status="returned" if rows else "empty",
+        stocks=[
+            FuyaoConstituent(
+                code=row["stock_code"], name=row["stock_name"], exchange=row["exchange"]
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.get(
+    "/boards/fuyao/stock-memberships",
+    response_model=FuyaoStockMembershipsResponse,
+    tags=["boards"],
+)
+@endpoint_meta(
+    summary="扶摇个股所属板块反查",
+    markets=["csi"],
+    capabilities=["FUYAO_STOCK_MEMBERSHIPS"],
+)
+@map_errors
+def get_fuyao_stock_memberships(
+    stock_codes: str = Query(..., min_length=1, description="Comma-separated A-share symbols"),
+    tag: FuyaoBoardTag | None = None,
+) -> FuyaoStockMembershipsResponse:
+    """Read grouped Fuyao memberships and return only rows that match local THS."""
+    groups = []
+    for group in get_manager().get_fuyao_stock_memberships(stock_codes, tag):
+        entries = [_fuyao_board_entry(row) for row in group["boards"]]
+        matched = [entry for entry in entries if entry.ths_cid is not None]
+        omitted = len(entries) - len(matched)
+        groups.append(
+            FuyaoStockMembershipGroup(
+                stock_code=group["stock_code"],
+                status="partial" if omitted else "returned" if matched else "empty",
+                omitted_count=omitted,
+                boards=matched,
+            )
+        )
+    return FuyaoStockMembershipsResponse(groups=groups)
 
 
 def _to_board_infos(rows: list[dict]) -> list[BoardInfo]:

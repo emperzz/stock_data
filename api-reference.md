@@ -784,6 +784,43 @@ is in shares and amount in yuan. [Fuyao index prices](https://fuyao.aicubes.cn/d
 
 ---
 
+### Fuyao board catalog and relationships (扶摇板块只读查询)
+
+These routes require `FUYAO_TOKEN` and use the same `FUYAO_ENABLED` switch as
+Fuyao stock news and board prices. Responses identify the provider as
+`source: "fuyao"`.
+
+| Method and path | Parameters and result |
+| --- | --- |
+| `GET /api/v1/boards/fuyao/catalog` | `tag` defaults to `cn_concept`. Returns `boards[]` with `code`, `name`, `tag`, and the matching local `ths_cid` or `null`. Use this to reconcile catalog coverage. |
+| `GET /api/v1/boards/fuyao/{board_code}/stocks` | Pass a six-digit public platecode and `board_type=concept\|industry`. The route checks the corresponding Fuyao catalog and local THS identity before requesting constituents. Returns `board_code`, `board_type`, `status`, and `stocks[]` with canonical `code`, `name`, and `exchange` (`SH`, `SZ`, or `BJ`). |
+| `GET /api/v1/boards/fuyao/stock-memberships` | Pass comma-separated `stock_codes` and an optional `tag`. The route deduplicates canonical symbols in first-seen order and sends batches of at most 100 upstream. Returns `groups[]` with `stock_code`, `status`, `omitted_count`, and matched `boards[]` in the catalog row format. |
+
+Accepted tags are `cn_concept`, `industry`, `region`, and `tszs`. The
+catalog displays all four. Reverse lookups query all four when `tag` is
+omitted. Relationship results require agreement with the local THS board
+type, platecode, name, and CID mapping. Regional and specialty rows and
+unmapped industry rows appear in the catalog with `ths_cid: null`. A cold
+THS database can therefore leave valid Fuyao boards without a local match.
+
+Constituent `status` is `returned` for a nonempty upstream list, `empty`
+for an explicit empty list, and `unmapped` when the identity check does not
+allow a constituent request. Reverse group `status` is `partial` whenever
+any distinct upstream board was filtered, including when all were filtered.
+`empty` means Fuyao returned an explicit empty group, and `returned` means
+every board in a nonempty group passed the local match. These statuses
+describe the Fuyao read and do not assert complete THS coverage.
+
+An upstream error, invalid payload, missing reverse group or missing token
+returns HTTP 503. Configuration-disabled Fuyao and invalid stock symbols
+return HTTP 400. Invalid route parameter types return HTTP 422.
+
+The three reads leave catalog snapshots, membership rows and refresh markers
+untouched. The standard THS endpoints and `POST /boards/relationships`
+continue to report their usual sources and coverage. Fuyao relationship
+payloads contain identity and membership data. Quotes, sorting, ranking and
+THS concept enrichment continue through the existing endpoints.
+
 ### Board Relationships (板块-股票关系 bulk 查询)
 
 Bulk lookup of the stock↔board membership relation, read **directly from

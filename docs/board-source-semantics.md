@@ -158,6 +158,34 @@ day's `plates_rank`, membership from a longer `plates_stocks` window), not
 a split bug — querying an orphan still works, only its metadata row is
 missing.
 
+## Fuyao board comparison reads
+
+The three `/boards/fuyao/*` reads use a dedicated Manager capability per
+operation. Catalog reconciliation reads the Fuyao tag as supplied and checks
+against SQLite rows scoped to `source='ths'`. A match requires the same public
+code, name, type, and a valid THS CID. A concept CID comes from the THS
+metadata row and must agree with any mapping for that CID. An industry CID
+must equal its platecode. Fuyao's `region` and `tszs` tags have no
+corresponding THS relationship class in this cache.
+
+The controlled constituent read requires a match against the current Fuyao
+catalog before requesting the `.TI` code. Reverse reads only return matched
+relationships and report filtered counts per stock. Empty upstream groups
+are preserved. Missing groups are upstream failures. These paths bypass
+board snapshot replacement, membership writes, refresh tracking and quote
+enrichment. Standard THS and bulk relationship reads keep their established
+authority and completeness rules. `fuyao` is the serving provider on these
+responses and the existing source keys continue to identify board taxonomies.
+
+On 2026-12-10, current Fuyao and THS F10 constituent sets agreed for
+`886042` (存储芯片, 205) and `881273` (白酒, 19). Fuyao's concept reverse
+set agreed with the legacy THS concept endpoint for `600519` (8) and
+`300033` (14). An unlisted test symbol `000000.SZ` returned an explicit
+empty group. The Fuyao industry catalog returned 320 entries and the current
+THS industry sidebar returned 90. Fuyao included `884280` (宠物食品) and
+returned its four constituents. The THS sidebar omitted that board. The
+samples leave classification-wide equivalence unverified.
+
 ## Board endpoint failure observability
 
 Board endpoints route through `DataFetcherManager._with_source`, which
