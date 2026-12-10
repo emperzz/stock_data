@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from curl_cffi import requests as _cffi_requests
 
-from stock_data.data_provider.base import DataCapability
+from stock_data.data_provider.base import DataCapability, DataFetchError
 from stock_data.data_provider.fetchers.eastmoney_fetcher import (
     ENDPOINTS,
     EastMoneyFetcher,
@@ -703,6 +703,21 @@ def test_handles_pagination_across_multiple_pages():
     # 确认翻页: pn=1, 2, 3
     pn_values = [c.args[1]["pn"] for c in mock_get.call_args_list]
     assert pn_values == [1, 2, 3]
+
+
+@pytest.mark.parametrize("stop", ["page_error", "empty_page", "page_limit"])
+def test_incomplete_constituent_pagination_is_rejected(monkeypatch, stop):
+    fetcher = EastMoneyFetcher()
+    page1 = [{"f12": f"600{i:03d}", "f14": f"stock{i}"} for i in range(100)]
+    response = _make_session_mock(page1, total=120)
+    monkeypatch.setattr(fetcher, "_BOARD_PAGE_DELAY_RANGE", (0, 0))
+    if stop == "page_limit":
+        monkeypatch.setattr(fetcher, "_BOARD_MAX_PAGES", 1)
+    page2 = RuntimeError("upstream error") if stop == "page_error" else _make_session_mock([], total=120)
+    monkeypatch.setattr(fetcher, "_fetch_clist_page_with_fallback", MagicMock(side_effect=[response, page2]))
+
+    with pytest.raises(DataFetchError, match="incomplete"):
+        fetcher.get_concept_board_stocks("BK0001")
 
 
 def test_returns_empty_on_network_error():

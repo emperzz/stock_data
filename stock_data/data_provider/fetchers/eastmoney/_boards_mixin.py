@@ -291,6 +291,7 @@ class BoardsMixin:
         *,
         fs_override: str | None = None,
         page_size: int = 100,
+        require_complete: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch all pages of an EastMoney clist endpoint with retry + rate-limit delays.
 
@@ -299,6 +300,7 @@ class BoardsMixin:
             fs_override: Override the ``fs`` query param. Used by the
                 components endpoint to inject the board code.
             page_size: Rows per page (default 100, EastMoney practical max).
+            require_complete: Reject incomplete membership snapshots.
 
         Returns:
             Flat list of row dicts (keyed by field code). The upstream API
@@ -322,6 +324,7 @@ class BoardsMixin:
         referer = "https://quote.eastmoney.com/"
         field_list = endpoint["fields"].split(",")
         all_rows: list[dict[str, Any]] = []
+        expected_total = 0
         for page in range(1, self._BOARD_MAX_PAGES + 1):
             params = {**base_params, "pn": page}
             try:
@@ -331,10 +334,18 @@ class BoardsMixin:
                     referer,
                 )
             except Exception as e:
+                if require_complete and all_rows:
+                    raise DataFetchError(f"[{self.name}] incomplete membership at page {page}") from e
                 logger.warning(f"[{self.name}] clist page {page} failed after retries: {e}")
                 break
-            rows = ((payload.get("data") or {}).get("diff")) or []
+            data = payload.get("data") or {}
+            rows = data.get("diff") or []
+            total = data.get("total") or 0
+            if require_complete:
+                expected_total = max(expected_total, total)
             if not rows:
+                if require_complete and len(all_rows) < expected_total:
+                    raise DataFetchError(f"[{self.name}] incomplete membership: empty page {page}")
                 break
             # Normalize: upstream may return rows as dicts (np=1 push
             # format) or positional lists (legacy).  Convert lists to
@@ -344,13 +355,19 @@ class BoardsMixin:
                     all_rows.append(r)
                 else:
                     all_rows.append(dict(zip(field_list, r, strict=False)))
-            total = ((payload.get("data") or {}).get("total")) or 0
-            # 终止条件: 拉到的行数 >= total, 或者本页不满 (last page)
-            if not total or page * page_size >= total or len(rows) < page_size:
+            if require_complete:
+                if expected_total and len(all_rows) >= expected_total:
+                    break
+                if not expected_total and len(rows) < page_size:
+                    break
+            elif not total or page * page_size >= total or len(rows) < page_size:
                 break
             # 页间延迟 — 防 push2 限流
             if page < self._BOARD_MAX_PAGES:
                 time.sleep(random.uniform(*self._BOARD_PAGE_DELAY_RANGE))
+        else:
+            if require_complete:
+                raise DataFetchError(f"[{self.name}] incomplete membership: page limit reached")
         return all_rows
 
     # ==================================================================
@@ -453,7 +470,9 @@ class BoardsMixin:
         ep = ENDPOINTS.BOARD_COMPONENTS
         fs = ep["fs_template"].format(board_code=board_code)
         try:
-            rows = self._fetch_clist_paginated(ep, fs_override=fs)
+            rows = self._fetch_clist_paginated(ep, fs_override=fs, require_complete=True)
+        except DataFetchError:
+            raise
         except Exception as e:
             logger.warning(
                 f"[{self.name}] get_board_stocks({fetcher_kind}={board_code}) failed: {e}"

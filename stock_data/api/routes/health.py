@@ -8,6 +8,7 @@ from fastapi import APIRouter
 
 from ...data_provider.base import BaseFetcher
 from ...data_provider.core.types import REALTIME_CIRCUIT_BREAKER
+from ...data_provider.manager import get_builtin_fetcher_classes
 from ..endpoint_meta import endpoint_meta
 from ..schemas import HealthResponse, SourceHealth
 from .errors import map_errors
@@ -38,8 +39,8 @@ def health_check(details: bool = False) -> HealthResponse:
     which does not transition states or consume half-open probe budgets, so
     frequent probes cannot starve real fetches.
 
-    Detailed mode enumerates **all** ``BaseFetcher`` subclasses (not just
-    registered ones) so missing-config fetchers (Tushare/Zhitu without their
+    Detailed mode enumerates built-in and registered custom fetchers, so
+    missing-config fetchers (Tushare/Zhitu without their
     tokens) are surfaced with ``available: false`` and an
     ``unavailable_reason`` from the fetcher's own logic-driven method.
     k8s/lb probes see the same status as before — only **registered**
@@ -70,10 +71,7 @@ def health_check(details: bool = False) -> HealthResponse:
         for name, snap in registered.items()
     }
     source_states: list[SourceHealth] = []
-    stack: list[type[BaseFetcher]] = list(BaseFetcher.__subclasses__())
-    while stack:
-        fetcher_cls = stack.pop()
-        stack.extend(fetcher_cls.__subclasses__())
+    for fetcher_cls in get_builtin_fetcher_classes():
         name = fetcher_cls.name
         if name in sources:
             source_states.append(sources.pop(name))

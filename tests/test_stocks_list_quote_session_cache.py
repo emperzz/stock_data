@@ -7,7 +7,7 @@ Pins the contract from the slow-cache proposal:
   ``_latest_past_close()``; on 11:30 / 15:00 / cross-day drift, upstream
   is re-queried.
 
-All times are simulated by patching the route's `datetime.now` and the
+All times are simulated by patching the quote cache's `datetime.now` and the
 trade_calendar helpers, so the tests don't depend on the wall clock or
 on the SQLite trade-calendar table contents.
 """
@@ -22,9 +22,10 @@ from stock_data.api.cache import (
     get_stock_list_quote_cache,
     get_stock_list_quote_slow,
 )
-from stock_data.api.routes import stocks as stocks_mod
 from stock_data.api.routes.stocks import _list_stocks_with_quote
+from stock_data.data_provider import market_quotes
 from stock_data.data_provider.core.types import UnifiedRealtimeQuote
+from stock_data.data_provider.persistence import board
 
 CST = ZoneInfo("Asia/Shanghai")
 
@@ -57,9 +58,9 @@ def _clear_caches():
 
 
 def _at(now: _dt.datetime, *, is_trade_day: bool, prev_trade_date: _dt.date):
-    """Patch route's `datetime.now` + trade_calendar helpers.
+    """Patch quote cache's `datetime.now` + trade_calendar helpers.
 
-    Returns a contextmanager. Inside the block, every call to the route's
+    Returns a contextmanager. Inside the block, every call to the quote cache's
     `datetime.now()` returns `now`, `trade_calendar.is_trade_date` returns
     `is_trade_day`, and `get_latest_trade_date_on_or_before` returns
     `prev_trade_date.isoformat()`.
@@ -68,12 +69,12 @@ def _at(now: _dt.datetime, *, is_trade_day: bool, prev_trade_date: _dt.date):
 
     @contextmanager
     def _ctx():
-        with patch.object(stocks_mod, "datetime") as mock_dt:
+        with patch.object(market_quotes, "datetime") as mock_dt:
             mock_dt.now.return_value = now
             with (
-                patch.object(stocks_mod.trade_calendar, "is_trade_date", return_value=is_trade_day),
+                patch.object(market_quotes.trade_calendar, "is_trade_date", return_value=is_trade_day),
                 patch.object(
-                    stocks_mod.trade_calendar,
+                    market_quotes.trade_calendar,
                     "get_latest_trade_date_on_or_before",
                     return_value=prev_trade_date.isoformat(),
                 ),
@@ -88,20 +89,38 @@ def _at(now: _dt.datetime, *, is_trade_day: bool, prev_trade_date: _dt.date):
 # ---------------------------------------------------------------------------
 
 
+def test_board_refreshes_stock_list_snapshot_at_afternoon_close():
+    manager = _make_manager()
+    manager.get_realtime_quotes.side_effect = [
+        ([_make_quote(price=10.0)], "akshare"),
+        ([_make_quote(price=11.0)], "akshare"),
+    ]
+    lunch = _dt.datetime.combine(FRIDAY, _dt.time(12), CST)
+    after_close = _dt.datetime.combine(FRIDAY, _dt.time(15, 10), CST)
+
+    with _at(lunch, is_trade_day=True, prev_trade_date=FRIDAY):
+        _list_stocks_with_quote(manager, 0, 10, None, "desc")
+    with _at(after_close, is_trade_day=True, prev_trade_date=FRIDAY):
+        assert board.get_cached_market_quotes(manager)[0].price == 11.0
+        _list_stocks_with_quote(manager, 0, 10, None, "desc")
+
+    assert manager.get_realtime_quotes.call_count == 2
+
+
 class TestLatestPastClose:
     """_latest_past_close() returns (date, session) for the most recent close."""
 
     def test_intraday_uses_today_afternoon_if_past_1500(self):
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 15, 30, tzinfo=CST)
         with _at(now, is_trade_day=True, prev_trade_date=FRIDAY):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, True)
         assert (d, s) == (FRIDAY, "afternoon")
 
     def test_lunch_uses_today_morning(self):
         # Friday 12:00 — between 11:30 and 15:00
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 12, 0, tzinfo=CST)
         with _at(now, is_trade_day=True, prev_trade_date=FRIDAY):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, True)
         assert (d, s) == (FRIDAY, "morning")
 
     def test_pre_market_uses_previous_afternoon(self):
@@ -109,14 +128,14 @@ class TestLatestPastClose:
         prev = _dt.date(2026, 7, 30)  # Thursday
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 9, 0, tzinfo=CST)
         with _at(now, is_trade_day=True, prev_trade_date=prev):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, True)
         assert (d, s) == (prev, "afternoon")
 
     def test_non_trade_day_uses_last_afternoon(self):
         # Saturday 12:00 — not a trade day, target = last trade day's afternoon
         now = _dt.datetime(SATURDAY.year, SATURDAY.month, SATURDAY.day, 12, 0, tzinfo=CST)
         with _at(now, is_trade_day=False, prev_trade_date=FRIDAY):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, False)
         assert (d, s) == (FRIDAY, "afternoon")
 
     def test_1130_exact_boundary(self):
@@ -124,7 +143,7 @@ class TestLatestPastClose:
         so 11:30:00 itself is non-intraday, target (today, morning)."""
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 11, 30, 0, tzinfo=CST)
         with _at(now, is_trade_day=True, prev_trade_date=FRIDAY):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, True)
         assert (d, s) == (FRIDAY, "morning")
 
     def test_1500_exact_boundary(self):
@@ -132,7 +151,7 @@ class TestLatestPastClose:
         so 15:00:00 itself is non-intraday, target (today, afternoon)."""
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 15, 0, 0, tzinfo=CST)
         with _at(now, is_trade_day=True, prev_trade_date=FRIDAY):
-            d, s = stocks_mod._latest_past_close()
+            d, s = market_quotes._latest_past_close(now, True)
         assert (d, s) == (FRIDAY, "afternoon")
 
     def test_empty_calendar_falls_back_safely(self):
@@ -140,17 +159,17 @@ class TestLatestPastClose:
         is_trade_date and get_latest_trade_date_on_or_before return falsy.
         Must NOT crash — should fall back to (today, afternoon)."""
         now = _dt.datetime(FRIDAY.year, FRIDAY.month, FRIDAY.day, 9, 0, tzinfo=CST)
-        with patch.object(stocks_mod, "datetime") as mock_dt:
+        with patch.object(market_quotes, "datetime") as mock_dt:
             mock_dt.now.return_value = now
             with (
-                patch.object(stocks_mod.trade_calendar, "is_trade_date", return_value=False),
+                patch.object(market_quotes.trade_calendar, "is_trade_date", return_value=False),
                 patch.object(
-                    stocks_mod.trade_calendar,
+                    market_quotes.trade_calendar,
                     "get_latest_trade_date_on_or_before",
                     return_value=None,
                 ),
             ):
-                d, s = stocks_mod._latest_past_close()
+                d, s = market_quotes._latest_past_close(now, False)
         assert (d, s) == (FRIDAY, "afternoon")
 
 

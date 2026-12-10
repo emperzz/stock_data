@@ -1584,21 +1584,12 @@ def _find_disabled_fetcher_class(source: str) -> type[BaseFetcher] | None:
     "not registered" error — otherwise every missing-token source would
     claim to be config-disabled.
 
-    Walks subclasses rather than the manager's registered list by necessity:
-    a disabled fetcher is precisely the one that is not in that list.
+    Looks up the built-in catalogue, which includes disabled sources.
     """
     wanted = source.lower()
-    stack: list[type[BaseFetcher]] = list(BaseFetcher.__subclasses__())
-    while stack:
-        cls = stack.pop()
-        name = getattr(cls, "name", None)
-        if (
-            name
-            and (name.lower() == wanted or source_slug(name) == wanted)
-            and not cls.is_enabled()
-        ):
+    for cls in get_builtin_fetcher_classes():
+        if wanted in (cls.name.lower(), source_slug(cls.name)) and not cls.is_enabled():
             return cls
-        stack.extend(cls.__subclasses__())
     return None
 
 
@@ -1616,17 +1607,8 @@ def _raise_if_disabled(source: str) -> None:
         )
 
 
-def _all_fetcher_classes() -> list[type[BaseFetcher]]:
-    """The fetcher classes ``create_default_manager()`` considers, in order.
-
-    Returned rather than inlined so tests can assert against the same list
-    production iterates — a fetcher added here is automatically covered by
-    the "no _ENABLED var set drops nobody" regression test.
-
-    Import is local: importing the fetcher modules at manager-module import
-    time would create a circular import (fetchers import from ``base``, which
-    ``manager`` imports first).
-    """
+def get_builtin_fetcher_classes() -> list[type[BaseFetcher]]:
+    """List built-in fetchers for registration, health reporting and Explorer."""
     from .fetchers.akshare import AkshareFetcher
     from .fetchers.baidu_fetcher import BaiduFetcher
     from .fetchers.baostock_fetcher import BaostockFetcher
@@ -1677,7 +1659,7 @@ def create_default_manager() -> DataFetcherManager:
         fetchers registered in priority order.
     """
     manager = DataFetcherManager()
-    for cls in _all_fetcher_classes():
+    for cls in get_builtin_fetcher_classes():
         if not cls.is_enabled():
             logger.info(f"{cls.__name__} disabled by {cls.enabled_env_var()}")
             continue

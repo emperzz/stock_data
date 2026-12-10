@@ -420,21 +420,6 @@ class IntradayData(BaseModel):
     amount: float | None = Field(default=None, description="Amount")
 
 
-class IntradayResponse(BaseModel):
-    """Intraday minute-level data response."""
-
-    code: str = Field(description="Stock code")
-    name: str = Field(default="", description="Stock name")
-    period: str = Field(description="Minute period (1m/5m/15m/30m/60m)")
-    adjust: str = Field(default="", description="Adjustment type")
-    date: str = Field(description="Trade date (YYYY-MM-DD)")
-    data: list[IntradayData] = Field(default_factory=list, description="Minute-level data points")
-    source: str = Field(
-        default="",
-        description="数据来源 fetcher 名 (e.g. tushare, akshare) 或 'persistence'",
-    )
-
-
 class BoardInfo(BaseModel):
     """Board information."""
 
@@ -598,24 +583,17 @@ class BoardStocksResponse(BaseModel):
             "'upstream_failed: <reason>' (上游异常) / null (成功或未请求)."
         ),
     )
-    # === 2026-07-13 新增 (top_n / sort echo) ===
-    # These five fields echo the request's sort/top_n parameters and the
-    # helper's heuristic outcome back to the client, so callers can
-    # distinguish "no sort applied" / "sort applied without truncation" /
-    # "sort applied + truncated to top_n + remaining filled from zzshare".
     quote_truncated: bool | None = Field(
         default=None,
         description=(
-            "True when the board's full member count exceeded top_n and "
-            "the remaining stocks were filled in from ZZSHARE without "
-            "quote fields. None when the caller did not request sorting."
+            "True if the THS AJAX response reached the cap or the full THS F10 "
+            "membership exceeded the requested limit."
         ),
     )
     quote_top_n: int | None = Field(
         default=None,
         description=(
-            "Echo of the request's top_n value (1-50). None when the "
-            "caller did not request sorting (defaults used)."
+            "Requested top_n (1-800), echoed for non-default limit or sort requests."
         ),
     )
     quote_sort_by: str | None = Field(
@@ -634,10 +612,9 @@ class BoardStocksResponse(BaseModel):
     quote_total_in_board: int | None = Field(
         default=None,
         description=(
-            "Total number of stocks in the board. Always populated on "
-            "include_quote=true (server does a ZZSHARE fill-in to discover "
-            "the true board size). May be None on include_quote=false cold "
-            "cache; populated with cached count when cache has rows."
+            "Full THS F10 member count when known. For AJAX, the larger of the "
+            "cached membership and returned row counts. Echoed for non-default "
+            "limit or sort requests."
         ),
     )
 
@@ -893,20 +870,6 @@ class IndexHistoryResponse(BaseModel):
     name: str = Field(default="", description="Index name")
     period: str = Field(default="daily", description="K-line period: daily/weekly/monthly")
     data: list[KLineData] = Field(default_factory=list, description="K-line data points")
-    source: str = Field(
-        default="",
-        description="数据来源 fetcher 名 (e.g. tushare, akshare) 或 'persistence'",
-    )
-
-
-class IndexIntradayResponse(BaseModel):
-    """Index intraday minute-level data response."""
-
-    code: str = Field(description="Index code")
-    name: str = Field(default="", description="Index name")
-    period: str = Field(description="Minute period (1m/5m/15m/30m/60m)")
-    date: str = Field(description="Trade date (YYYY-MM-DD)")
-    data: list[IntradayData] = Field(default_factory=list, description="Minute-level data points")
     source: str = Field(
         default="",
         description="数据来源 fetcher 名 (e.g. tushare, akshare) 或 'persistence'",

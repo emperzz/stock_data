@@ -22,6 +22,7 @@ from fastapi.routing import APIRoute
 from .. import __version__
 from ..api.endpoint_meta import REGISTRY, EndpointMeta
 from ..data_provider.base import CAPABILITY_TO_METHOD, BaseFetcher, DataCapability
+from ..data_provider.manager import get_builtin_fetcher_classes
 from .tags import _INTERNAL_TAGS, CAPABILITY_LABELS, TAG_TO_TITLE
 
 logger = logging.getLogger(__name__)
@@ -259,8 +260,8 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
     available, reason} dicts sorted by priority ascending (matches actual
     failover order).
 
-    Walks **all** `BaseFetcher` subclasses that declare the capability for the
-    endpoint's market — not just those currently registered with the manager.
+    Includes built-in fetchers and registered custom fetchers that declare the
+    capability for the endpoint's market.
     Unregistered fetchers (e.g. ZhituFetcher when ZHITU_TOKEN is unset) are
     surfaced with `available: false` and a `reason` string from the fetcher's
     own `unavailable_reason()` method (logic-driven, derived from real state
@@ -271,14 +272,8 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
     if not meta.capabilities or not meta.markets:
         return []
 
-    # Build two lookup maps from registered fetchers:
-    # - by_name: instance.name → instance (production path — manager registers
-    #   fetchers keyed by their own name attribute)
-    # - by_class: id(cls) → instance (test path — when tests inject fake
-    #   classes without going through manager.add_fetcher(), the only way to
-    #   tell "this fetcher_cls has a registered instance" is by class identity)
-    registered_by_name: dict[str, BaseFetcher] = {f.name: f for f in manager._fetchers}
-    registered_by_class: dict[int, BaseFetcher] = {id(type(f)): f for f in manager._fetchers}
+    registered = {fetcher.name: fetcher for fetcher in manager.fetchers}
+    registered_classes = {type(fetcher) for fetcher in registered.values()}
 
     # (fetcher_name, method_name) → entry dict (single source of dedup)
     entries: dict[tuple[str, str], dict] = {}
@@ -300,11 +295,16 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
             if method_name is None:
                 continue  # capability has no mapped method
 
-        # Walk all concrete subclasses that declare this capability — even
-        # ones the manager didn't register (because is_available()==False).
-        # This is the difference vs. the prior implementation, which only
-        # iterated `manager._filter_by_capability(...)` (registered only).
-        candidate_classes = _classes_declaring_capability(cap)
+        candidates: list[tuple[str, type[BaseFetcher], BaseFetcher | None]] = [
+            (name, type(fetcher), fetcher)
+            for name, fetcher in registered.items()
+            if cap in fetcher.supported_data_types
+        ]
+        candidates.extend(
+            (cls.name, cls, None)
+            for cls in _classes_declaring_capability(cap)
+            if cls.name not in registered and cls not in registered_classes
+        )
         # Endpoint-level override (e.g. `@endpoint_meta(fetcher_method=...)`)
         # wins for every fetcher on this endpoint — it's the strongest
         # signal. Only when it's NOT set do we look at per-fetcher
@@ -312,9 +312,7 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
         # outlier fetcher implements a capability via a different
         # method name than the rest of the failover chain).
         endpoint_method_override = meta.fetcher_method is not None
-        for fetcher_cls in candidate_classes:
-            fetcher_name = getattr(fetcher_cls, "name", fetcher_cls.__name__)
-
+        for fetcher_name, fetcher_cls, instance in candidates:
             if endpoint_method_override:
                 # Endpoint-level override applies uniformly — skip the
                 # per-fetcher resolver entirely.
@@ -346,12 +344,6 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
             # unsupported_markets / unsupported_reason() and reflect the
             # method signature. Construction is cheap — Zhitu/Tushare/
             # Myquant only read env vars; no network calls happen here.
-            # Look up by `fetcher_name` first (production path); fall back
-            # to class identity (test path: fakes registered without
-            # matching name attribute).
-            instance = registered_by_name.get(fetcher_name)
-            if instance is None:
-                instance = registered_by_class.get(id(fetcher_cls))
             if instance is None:
                 try:
                     instance = fetcher_cls()
@@ -409,26 +401,8 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
 
 
 def _classes_declaring_capability(cap: DataCapability) -> list[type[BaseFetcher]]:
-    """Walk `BaseFetcher.__subclasses__()` and return those whose
-    `supported_data_types` includes `cap`.
-
-    Mirrors `_collect_concrete_fetcher_classes()` in `explorer/__init__.py`
-    but is scoped to a single capability and returns the raw classes (not
-    instantiated). Importing the fetchers module is the caller's
-    responsibility — we rely on the subclasses being importable by the time
-    the manifest is built (the manager init at server startup imports them).
-    """
-    found: list[type[BaseFetcher]] = []
-    stack: list[type] = list(BaseFetcher.__subclasses__())
-    while stack:
-        cls = stack.pop()
-        found.append(cls)
-        stack.extend(cls.__subclasses__())
-    return [
-        c
-        for c in found
-        if cap in (getattr(c, "supported_data_types", DataCapability(0)) or DataCapability(0))
-    ]
+    """Return built-in classes declaring this capability, including disabled sources."""
+    return [cls for cls in get_builtin_fetcher_classes() if cap in cls.supported_data_types]
 
 
 def _build_meta() -> dict:

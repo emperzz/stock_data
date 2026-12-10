@@ -19,26 +19,23 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 from datetime import date
-from typing import TYPE_CHECKING
 
 import pandas as pd
 from fastapi import HTTPException, Request
 
 from ...data_provider import DataFetcherManager
+from ...data_provider.constants import A_SHARE_SESSION_MINUTES
 from ...data_provider.core.types import safe_float, safe_int
 from ...data_provider.fetchers.index_symbols import get_all_indices
 from ...data_provider.indicators import compute
 from ...data_provider.indicators.registry import estimate_lookback
 from ...data_provider.indicators.types import IndicatorKey
 from ...data_provider.persistence import stock_list
-from ...data_provider.persistence.trade_calendar import is_trade_date
+from ...data_provider.persistence.trade_calendar import get_trade_date_before, is_trade_date
 from ...data_provider.utils.normalize import is_index_code, market_tag
 from ..schemas import IndexQuote, KLineData
-
-if TYPE_CHECKING:
-    pass
-
 
 logger = logging.getLogger(__name__)
 
@@ -260,51 +257,39 @@ def _parse_indicators_param(indicators: str | None) -> list[str]:
     return out
 
 
-# Frequency → bars per A-share CALENDAR day. Used by _expand_indicator_lookback
-# to convert indicator bar-lookback into calendar-day window extension.
-# Daily: 1 bar per day. Weekly: 1 bar per week = 1/7 bars per day.
-# Monthly: 1 bar per month = 1/30 bars per day. Minute: A-share 4-hour
-# continuous auction (9:30-11:30 + 13:00-15:00) = 240 min / freq minutes.
-_FREQ_TO_BARS_PER_DAY: dict[str, float] = {
-    "d": 1.0,
-    "w": 1 / 7,
-    "m": 1 / 30,
-    "1": 240,
-    "5": 48,
-    "15": 16,
-    "30": 8,
-    "60": 4,
-}
-
-
 def _expand_indicator_lookback(
     requested_indicators: list[str],
     start_date: str,
     frequency: str,
+    *,
+    use_trade_calendar: bool = False,
 ) -> str:
-    """Extend ``start_date`` backwards in calendar days to warm indicators.
-
-    Returns the (possibly earlier) start_date to pass to the fetcher so it
-    pulls enough bars to compute the requested indicators. The route layer
-    slices the result back to the user's ``[start_date, end_date]`` window
-    in ``_finalize_kline``.
-
-    The bars-per-day map uses A-share trading-day shape (240 minutes =
-    4 hours continuous auction across morning + afternoon). Holidays and
-    weekends reduce the actual bar count, so we round up — over-fetching
-    a few bars is fine, under-fetching leaves indicators undefined at the
-    top of the response.
-    """
-    if not requested_indicators:
-        return start_date
+    """Expand the fetch window for a bar count while allowing for market closures."""
     extra = estimate_lookback(requested_indicators)
     if extra <= 0:
         return start_date
-    bars_per_day = _FREQ_TO_BARS_PER_DAY.get(frequency, 1)
-    extra_days = math.ceil(extra / bars_per_day)
-    from datetime import date, timedelta
+    if frequency in ("w", "m"):
+        # Cover a partial first period as well as the requested full bars.
+        extra_days = (extra + 1) * (7 if frequency == "w" else 31)
+    else:
+        bars_per_session = A_SHARE_SESSION_MINUTES // int(frequency) if frequency.isdigit() else 1
+        sessions = math.ceil(extra / bars_per_session)
+        # Exchange sessions can still lack bars for suspended or thinly traded assets.
+        sessions += 2 + math.ceil(sessions / 10)
+        if use_trade_calendar:
+            try:
+                calendar_start = get_trade_date_before(start_date, sessions)
+            except sqlite3.Error as exc:
+                logger.warning("K-line lookback calendar unavailable: %s", exc)
+            else:
+                if calendar_start is not None:
+                    return calendar_start
+        # Allow for weekends, a holiday week, and additional closures for longer ranges.
+        extra_days = math.ceil(sessions * 7 / 5) + 7 + math.ceil(sessions / 20)
 
-    return (date.fromisoformat(start_date) - timedelta(days=extra_days)).isoformat()
+    return date.fromordinal(
+        max(1, date.fromisoformat(start_date).toordinal() - extra_days)
+    ).isoformat()
 
 
 def _finalize_kline(

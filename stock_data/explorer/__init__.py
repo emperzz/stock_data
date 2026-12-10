@@ -16,26 +16,11 @@ from fastapi.staticfiles import StaticFiles
 
 from ..api.endpoint_meta import REGISTRY
 from ..data_provider.base import BaseFetcher
+from ..data_provider.manager import get_builtin_fetcher_classes
 from .routes import build_control_router
 from .tags import _INTERNAL_TAGS, TAG_TO_TITLE
 
 logger = logging.getLogger(__name__)
-
-
-def _collect_concrete_fetcher_classes() -> list[type]:
-    """Find all concrete BaseFetcher subclasses for the sanity check.
-
-    Walks BaseFetcher.__subclasses__() recursively. Returns only classes
-    that have been imported by the time this is called (relies on
-    fetcher modules having been imported during manager init).
-    """
-    found: list[type] = []
-    stack = list(BaseFetcher.__subclasses__())
-    while stack:
-        cls = stack.pop()
-        found.append(cls)
-        stack.extend(cls.__subclasses__())
-    return found
 
 
 def mount(app: FastAPI) -> None:
@@ -111,12 +96,12 @@ def _validate_manifest_invariants(app: FastAPI) -> None:
     # (e.g. get_dragon_tiger only exists on EastMoneyFetcher). Check both.
     # CAPABILITY_TO_METHOD coverage is enforced by tests/test_capability_method_map.py
     # (test_every_capability_has_intent_declared + test_mapped_method_exists_on_base_or_subclass).
-    _concrete_fetcher_classes = _collect_concrete_fetcher_classes()
+    fetcher_classes = get_builtin_fetcher_classes()
 
     def _method_exists_anywhere(method_name: str) -> bool:
         if hasattr(BaseFetcher, method_name):
             return True
-        return any(hasattr(cls, method_name) for cls in _concrete_fetcher_classes)
+        return any(hasattr(cls, method_name) for cls in fetcher_classes)
 
     for func, meta in REGISTRY.items():
         if meta.fetcher_method is not None and not _method_exists_anywhere(meta.fetcher_method):

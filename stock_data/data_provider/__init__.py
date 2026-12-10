@@ -21,8 +21,6 @@ Stock data fetchers with unified interface
 # ``server.py`` keeps its own ``load_dotenv()`` call as redundant
 # documentation at the entry point — ``load_dotenv()`` is idempotent
 # (``override=False`` default, so existing env vars are never overwritten).
-import os
-
 from dotenv import load_dotenv
 
 load_dotenv()

@@ -292,13 +292,10 @@ def estimate_lookback(
     """
     if not spec:
         return 0
-    if isinstance(spec, list):
-        normalized = {key: {} for key in spec if key in (k.value for k in IndicatorKey)}
-    else:
-        normalized = spec
+    requested = {key: {} for key in spec} if isinstance(spec, list) else spec
 
     max_lookback = 0
-    for key_value, options in normalized.items():
+    for key_value, options in requested.items():
         try:
             key = IndicatorKey(key_value)
         except ValueError:
@@ -306,7 +303,8 @@ def estimate_lookback(
         spec_obj = INDICATOR_REGISTRY.get(key)
         if spec_obj is None:
             continue
-        max_lookback = max(max_lookback, spec_obj.estimate_lookback(options or {}))
+        effective_options = spec_obj.default_options | (options or {})
+        max_lookback = max(max_lookback, spec_obj.estimate_lookback(effective_options))
     return max_lookback
 
 

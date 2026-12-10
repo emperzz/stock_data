@@ -149,5 +149,6 @@ def test_compute_does_not_mutate_input():
 def test_estimate_lookback_for_service():
     assert estimate_lookback(None) == 0
     assert estimate_lookback([]) == 0
-    assert estimate_lookback(["ma"]) > 0
+    assert estimate_lookback(["ma"]) == 60
+    assert estimate_lookback({"ma": {"type": "ema"}}) == 180
     assert estimate_lookback({"macd": {}}) >= 87

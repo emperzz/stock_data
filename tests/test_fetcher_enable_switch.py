@@ -168,14 +168,17 @@ class TestRegistrationGate:
         flaky. This still catches a wrong default: if "true" parsed as falsy,
         create_default_manager() would register zero fetchers and fail here.
         """
-        from stock_data.data_provider.manager import _all_fetcher_classes, create_default_manager
+        from stock_data.data_provider.manager import (
+            create_default_manager,
+            get_builtin_fetcher_classes,
+        )
 
-        for cls in _all_fetcher_classes():
+        for cls in get_builtin_fetcher_classes():
             monkeypatch.delenv(cls.enabled_env_var(), raising=False)
 
         manager = create_default_manager()
         registered = {f.name for f in manager.fetchers}
-        expected = {cls.name for cls in _all_fetcher_classes() if cls().is_available()}
+        expected = {cls.name for cls in get_builtin_fetcher_classes() if cls().is_available()}
         assert registered == expected
 
 

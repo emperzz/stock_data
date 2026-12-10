@@ -85,40 +85,6 @@ for canonical, source in _CANONICAL_TO_SOURCE.items():
         _SOURCE_TO_CANONICAL[source] = canonical
 
 
-def normalize_index_symbol(code: str) -> str:
-    """
-    Normalize an index symbol to its canonical form.
-
-    Examples:
-        "SPX" -> "SPX"
-        "^GSPC" -> "SPX" (reverse lookup)
-        "sh.000300" -> "000300"
-        "SH.000300" -> "000300"
-        "000300" -> "000300"
-        "HSI" -> "HSI"
-        "^HSI" -> "HSI"
-    """
-    code = code.strip().upper()
-    code_upper = code.upper()
-
-    # Direct lookup in all maps (case-insensitive)
-    for all_map in [CSI_INDEX_MAP, HK_INDEX_MAP, US_INDEX_MAP]:
-        for canonical, (source, _name) in all_map.items():
-            if canonical.upper() == code_upper or source.upper() == code_upper:
-                return canonical
-
-    # Reverse lookup (source format -> canonical, case-insensitive)
-    for source, canonical in _SOURCE_TO_CANONICAL.items():
-        if source.upper() == code_upper:
-            return canonical
-
-    # Numeric CSI index (6 digits starting with 0)
-    if code.isdigit() and len(code) == 6 and code.startswith("0"):
-        return code  # Already canonical CSI format
-
-    return code  # Unknown, return as-is
-
-
 def get_index_type(code: str) -> str | None:
     """
     Return index type: 'csi', 'hk', 'us', or None if not an index.

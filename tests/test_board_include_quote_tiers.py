@@ -89,6 +89,40 @@ def _assert_no_zzshare(mgr: _Recorder) -> None:
     assert not any(c[1].get("source") == "zzshare" for c in mgr.calls), mgr.calls
 
 
+@pytest.mark.parametrize("top_n", [5, 51])
+def test_quote_limit_preserves_full_membership(fresh_db, monkeypatch, top_n):
+    _seed_metadata()
+    monkeypatch.setattr(board_mod, "get_cached_market_quotes", lambda manager: None)
+    rows = [{"stock_code": f"600{i:03d}", "stock_name": f"s{i}"} for i in range(80)]
+    manager = _Recorder(ajax_rows=rows[:5], f10_rows=rows)
+    board_mod.get_board_stocks("885333", source="ths", manager=manager)
+
+    quoted, *_ = board_mod.get_board_stocks(
+        "885333", source="ths", include_quote=True, manager=manager, top_n=top_n
+    )
+    full, origin, *_ = board_mod.get_board_stocks("885333", source="ths", manager=manager)
+    reverse, *_ = board_mod.get_stock_memberships("600079", ["ths"])
+
+    assert len(quoted) == top_n
+    assert origin == "persistence"
+    assert {row["stock_code"] for row in full} == {row["stock_code"] for row in rows}
+    assert [entry["board_code"] for entry in reverse] == ["885333"]
+
+
+@pytest.mark.parametrize("source,board_code", [("eastmoney", "BK0001"), ("zhitu", "sw_123"), ("zzshare", "885333")])
+def test_uncapped_quote_request_keeps_membership_available(fresh_db, monkeypatch, source, board_code):
+    monkeypatch.setattr(board_mod, "get_cached_market_quotes", lambda manager: None)
+    rows = [{"stock_code": f"600{i:03d}", "stock_name": f"s{i}"} for i in range(60)]
+    quoted, _, _, _, truncated, _ = board_mod.get_board_stocks(
+        board_code, source=source, include_quote=True, manager=_Recorder(ajax_rows=rows),
+    )
+    reverse, *_ = board_mod.get_stock_memberships("600059", [source])
+
+    assert len(quoted) == 60
+    assert not truncated
+    assert [entry["board_code"] for entry in reverse] == [board_code]
+
+
 class TestAjaxTierAtOrBelow50:
     def test_uses_ajax_and_never_zzshare(self, fresh_db, monkeypatch):
         _seed_metadata()
@@ -204,6 +238,21 @@ class TestF10TierAbove50:
             top_n=51, sort_by="change_pct", sort_order="desc",
         )
         assert [s["stock_code"] for s in stocks] == ["600520", "600521", "600519"]
+
+    def test_f10_sorts_all_quoted_members_before_limiting(self, fresh_db, monkeypatch):
+        _seed_metadata()
+        rows = [{"stock_code": f"600{i:03d}", "stock_name": f"s{i}"} for i in range(80)]
+        quotes = [_quote(row["stock_code"], turnover_rate=float(i)) for i, row in enumerate(rows)]
+        monkeypatch.setattr(board_mod, "get_cached_market_quotes", lambda manager: quotes)
+
+        stocks, _, _, _, truncated, total = board_mod.get_board_stocks(
+            "885333", source="ths", include_quote=True, manager=_Recorder(f10_rows=rows),
+            top_n=51, sort_by="turnover_pct", sort_order="desc",
+        )
+
+        assert [row["turnover_rate"] for row in stocks] == list(range(79, 28, -1))
+        assert truncated is True
+        assert total == 80
 
 
 class TestTopNLimitWidened:

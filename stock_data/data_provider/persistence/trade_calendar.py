@@ -139,6 +139,20 @@ def is_trade_date(date_str: str) -> bool:
     return row is not None
 
 
+def get_trade_date_before(date_str: str, sessions: int) -> str | None:
+    """Find the Nth prior session when this calendar covers the requested date."""
+    init_schema()
+    row = get_connection().execute(
+        """
+        SELECT trade_date FROM trade_calendar
+        WHERE trade_date < ? AND (SELECT MAX(trade_date) FROM trade_calendar) >= ?
+        ORDER BY trade_date DESC LIMIT 1 OFFSET ?
+        """,
+        (date_str, date_str, sessions - 1),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def get_latest_trade_date_on_or_before(date_str: str) -> str | None:
     """Return the most recent cached trade_date <= date_str, or None.
 

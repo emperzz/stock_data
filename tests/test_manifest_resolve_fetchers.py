@@ -69,12 +69,8 @@ class _FakeFetcherB(_FakeFetcher):
 
 
 def _mock_manager(fetchers):
-    """Build a mock manager. `_filter_by_capability` is no longer consulted
-    by _resolve_fetchers (it walks BaseFetcher.__subclasses__() directly);
-    the mock exists only so the function's `manager._fetchers` access works.
-    """
     m = MagicMock()
-    m._fetchers = list(fetchers)
+    m.fetchers = list(fetchers)
     return m
 
 
@@ -119,6 +115,20 @@ def test_single_capability_returns_sorted_fetchers():
         result = _resolve_fetchers(meta, manager)
     assert [r["name"] for r in result] == ["beta", "alpha"]  # priority 0 first
     assert all(r["method"] == "get_realtime_quote" for r in result)
+
+
+def test_registered_fetchers_can_declare_capabilities_per_instance():
+    registered = [
+        _FakeFetcher(name=name, priority=1, markets={"csi"}, caps=DataCapability.STOCK_REALTIME_QUOTE)
+        for name in ("first", "second")
+    ]
+    manager = _mock_manager(registered)
+    meta = EndpointMeta(summary="x", markets=["csi"], capabilities=["STOCK_REALTIME_QUOTE"])
+
+    with _with_only_fake_classes(None, []):
+        result = _resolve_fetchers(meta, manager)
+
+    assert {entry["name"] for entry in result} == {"first", "second"}
 
 
 def test_multi_capability_same_method_merges_to_one_row():

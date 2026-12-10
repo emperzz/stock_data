@@ -118,15 +118,13 @@ only after 9 bars.
 
 #### Auto lookback expansion
 
-When `?indicators=` is set, the server silently extends the FETCH window
-backwards (before `start_date`) so the indicators have enough history to
-warm up, then slices the response back to exactly your
-`[start_date, end_date]` window. You don't need to widen `start_date`
-yourself — just ask for the range you want displayed.
-
-**Example**: `?start_date=2026-08-01&end_date=2026-09-13&indicators=macd`
-fetches from `2026-05-06` (start − 87 calendar days at daily frequency),
-runs MACD over all bars, then returns only bars `>= 2026-08-01`.
+With `?indicators=`, the server extends the fetch window before `start_date`
+using the indicator's lookback in bars, then slices the result to the requested
+`[start_date, end_date]`. For A-share daily and minute bars it uses the cached
+trading calendar when coverage is sufficient. The fetch window includes extra
+sessions to allow for missing bars. Other requests use a calendar estimate with
+room for market closures. An indicator can return `null` when available history
+in the fetched window is insufficient, for example after a prolonged suspension.
 
 > **The window is calendar-based** (no padding): the response contains the
 > bars that fall inside `[start_date, end_date]` — for daily that is
@@ -638,6 +636,17 @@ zzshare rows.
 | `sort_order` | string | `desc` | `asc` / `desc`. |
 | `include_quote` | bool | `false` | Include realtime quote fields (THS populates by default; EastMoney requires `true`; Zzshare/Zhitu emit no quote fields — affected fields are `null`, not omitted) |
 | `refresh` | bool | `false` | Force fetch latest from upstream |
+
+For THS F10 (`include_quote=true&top_n>50`), the server fills available quotes
+for the full membership, sorts it, then applies `top_n`. Members with a missing
+sort value appear last. `quote_total_in_board` reports the full F10 count and
+`quote_truncated` indicates whether the limit excluded members. Only complete
+membership fetches replace the persisted membership used by reverse lookups.
+If an older quote request left a partial THS snapshot, refresh that board with
+`?source=ths&include_quote=false&refresh=true`. A successful full fetch restores
+the membership for both forward and reverse lookups.
+If EastMoney constituent pagination is incomplete, the service preserves the
+existing snapshot. A membership-only request can still use that cached list.
 
 This endpoint returns three source fields:
 - `query_source` — the user-supplied `?source=` value (canonicalized)

@@ -274,10 +274,6 @@ class TestGetCachedMarketQuotes:
     Added 2026-07-30 alongside the cross-endpoint quote-cache fillup
     for /boards/{code}/stocks suffix rows (spec 2026-07-30, plan task 3).
 
-    Note: the helper inlines the intraday/slow-cache branch logic
-    rather than extracting helpers, so these tests use trade_calendar
-    + time mocking via monkeypatch to control the branch without
-    exposing internal hooks.
     """
 
     def test_returns_none_when_both_caches_miss_and_fetch_returns_none(self, monkeypatch):
@@ -286,8 +282,8 @@ class TestGetCachedMarketQuotes:
         import stock_data.api.cache as cache_mod
         from stock_data.data_provider.persistence import board as pb
 
-        cache_mod._stock_list_quote_cache.clear()
-        cache_mod._stock_list_quote_slow.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
+        cache_mod.get_stock_list_quote_slow().clear()
         # Force non-intraday by making is_trade_date return False
         # (then in_intraday becomes False, slow-cache path is taken;
         # both caches are clear, fetch is called, returns None).
@@ -309,8 +305,8 @@ class TestGetCachedMarketQuotes:
         import stock_data.api.cache as cache_mod
         from stock_data.data_provider.persistence import board as pb
 
-        cache_mod._stock_list_quote_cache.clear()
-        cache_mod._stock_list_quote_slow.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
+        cache_mod.get_stock_list_quote_slow().clear()
         # Force intraday: is_trade_day=True + mock time to 10:00.
         monkeypatch.setattr(
             "stock_data.data_provider.persistence.trade_calendar.is_trade_date",
@@ -327,12 +323,12 @@ class TestGetCachedMarketQuotes:
                 return fake_now if tz else fake_now.replace(tzinfo=None)
 
         monkeypatch.setattr(
-            "stock_data.data_provider.persistence.board.datetime",
+            "stock_data.data_provider.market_quotes.datetime",
             _Frozen,
         )
 
         cached = [object(), object()]
-        cache_mod._stock_list_quote_cache["stock_list_quote:csi"] = (
+        cache_mod.get_stock_list_quote_cache()["stock_list_quote:csi"] = (
             cached,
             "zzshare",
         )
@@ -350,7 +346,7 @@ class TestGetCachedMarketQuotes:
         assert result is cached
         assert mgr.called is False
         # Cleanup
-        cache_mod._stock_list_quote_cache.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
 
     def test_cache_miss_triggers_fetch_and_writes_back(self, monkeypatch):
         """Cache miss → manager called, result written back to cache, helper returns it."""
@@ -360,8 +356,8 @@ class TestGetCachedMarketQuotes:
         import stock_data.api.cache as cache_mod
         from stock_data.data_provider.persistence import board as pb
 
-        cache_mod._stock_list_quote_cache.clear()
-        cache_mod._stock_list_quote_slow.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
+        cache_mod.get_stock_list_quote_slow().clear()
         # Force intraday via frozen time.
         monkeypatch.setattr(
             "stock_data.data_provider.persistence.trade_calendar.is_trade_date",
@@ -376,7 +372,7 @@ class TestGetCachedMarketQuotes:
                 return fake_now if tz else fake_now.replace(tzinfo=None)
 
         monkeypatch.setattr(
-            "stock_data.data_provider.persistence.board.datetime",
+            "stock_data.data_provider.market_quotes.datetime",
             _Frozen,
         )
 
@@ -389,12 +385,12 @@ class TestGetCachedMarketQuotes:
         result = pb.get_cached_market_quotes(_Mgr())
         assert result is fetched
         # Cache was written back.
-        assert cache_mod._stock_list_quote_cache.get("stock_list_quote:csi") == (
+        assert cache_mod.get_stock_list_quote_cache().get("stock_list_quote:csi") == (
             fetched,
             "zzshare",
         )
         # Cleanup
-        cache_mod._stock_list_quote_cache.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
 
     def test_slow_cache_hit_returns_unwrapped_quotes(self, monkeypatch):
         """Slow cache entry is (date, session, quotes, source) 4-tuple → unwrap to quotes.
@@ -404,15 +400,19 @@ class TestGetCachedMarketQuotes:
         import stock_data.api.cache as cache_mod
         from stock_data.data_provider.persistence import board as pb
 
-        cache_mod._stock_list_quote_cache.clear()
-        cache_mod._stock_list_quote_slow.clear()
+        cache_mod.get_stock_list_quote_cache().clear()
+        cache_mod.get_stock_list_quote_slow().clear()
         # is_trade_day=False → in_intraday=False → slow-cache read path
         monkeypatch.setattr(
             "stock_data.data_provider.persistence.trade_calendar.is_trade_date",
             lambda d: False,
         )
+        monkeypatch.setattr(
+            "stock_data.data_provider.persistence.trade_calendar.get_latest_trade_date_on_or_before",
+            lambda d: "2026-07-30",
+        )
         cached = [object()]
-        cache_mod._stock_list_quote_slow["stock_list_quote:csi"] = (
+        cache_mod.get_stock_list_quote_slow()["stock_list_quote:csi"] = (
             date(2026, 7, 30),
             "afternoon",
             cached,
@@ -432,7 +432,7 @@ class TestGetCachedMarketQuotes:
         assert result is cached
         assert mgr.called is False
         # Cleanup
-        cache_mod._stock_list_quote_slow.clear()
+        cache_mod.get_stock_list_quote_slow().clear()
 
 
 class TestGetBoardStocksUnionFillupE2E:

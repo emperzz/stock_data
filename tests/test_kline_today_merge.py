@@ -457,20 +457,13 @@ def test_output_keeps_user_window_plus_today_after_lookback_truncation(mock_isd)
     to the user's start_date by DATE, keeping 5 closed + 1 today = 6 rows.
     """
     from stock_data.api.routes.helpers import _expand_indicator_lookback, _finalize_kline
-    from stock_data.data_provider.indicators.registry import estimate_lookback
 
     # user wants the last 5 closed bars of a 60-bar fetch
     df = _closed_df(60)
     user_start = str(df["date"].iloc[-5])[:10]
 
-    # ma (lookback 250 bars incl. ma250) must push the FETCH start earlier
-    # than the user window by exactly ceil(lookback / bars_per_day) days
     expanded = _expand_indicator_lookback(["ma"], user_start, "d")
     assert expanded < user_start
-    import math
-
-    expected_days = math.ceil(estimate_lookback(["ma"]) / 1.0)  # daily: 1 bar/day
-    assert (date.fromisoformat(user_start) - date.fromisoformat(expanded)).days == expected_days
 
     manager = MagicMock()
     manager.get_realtime_quote.return_value = _quote(
@@ -487,6 +480,62 @@ def test_output_keeps_user_window_plus_today_after_lookback_truncation(mock_isd)
     # the warm-up bars (outside the user window) make ma5 defined on the
     # FIRST visible row too — the whole point of the lookback expansion
     assert out.iloc[0]["indicators"]["ma5"] is not None
+
+
+def test_daily_indicator_lookback_covers_weekends():
+    from stock_data.api.routes.helpers import _expand_indicator_lookback, _finalize_kline
+
+    start = "2026-12-10"
+    expanded = _expand_indicator_lookback(["boll"], start, "d")
+    trading_dates = pd.bdate_range(expanded, start)
+    bars = pd.DataFrame({"date": trading_dates, "close": range(1, len(trading_dates) + 1)})
+
+    visible = _finalize_kline(bars, ["boll"], start_date=start)
+
+    assert len(visible) == 1
+    assert visible.iloc[0]["indicators"]["boll_mid"] is not None
+
+
+def test_daily_indicator_lookback_uses_sessions_across_a_holiday(tmp_db):
+    from stock_data.api.routes.helpers import _expand_indicator_lookback
+    from stock_data.data_provider.persistence.trade_calendar import update_cached_calendar
+
+    previous = pd.bdate_range(end="2026-02-13", periods=24).strftime("%Y-%m-%d").tolist()
+    start = "2026-02-24"
+    update_cached_calendar([*previous, start])
+
+    assert (
+        _expand_indicator_lookback(["boll"], start, "d", use_trade_calendar=True) == previous[0]
+    )
+
+
+def test_daily_indicator_lookback_allows_missing_sessions(tmp_db):
+    from stock_data.api.routes.helpers import _expand_indicator_lookback, _finalize_kline
+    from stock_data.data_provider.persistence.trade_calendar import update_cached_calendar
+
+    start = "2026-12-10"
+    date_index = pd.bdate_range(end=start, periods=100)
+    update_cached_calendar(date_index.strftime("%Y-%m-%d").tolist())
+    upstream_dates = date_index.delete([-5, -4, -3, -2])
+    expanded = _expand_indicator_lookback(["ma"], start, "d", use_trade_calendar=True)
+    fetched_dates = upstream_dates[upstream_dates >= expanded]
+    bars = pd.DataFrame({"date": fetched_dates, "close": range(1, len(fetched_dates) + 1)})
+
+    visible = _finalize_kline(bars, ["ma"], start_date=start)
+
+    assert visible.iloc[0]["indicators"]["ma60"] is not None
+
+
+def test_indicator_lookback_falls_back_when_calendar_read_fails():
+    from sqlite3 import OperationalError
+
+    from stock_data.api.routes.helpers import _expand_indicator_lookback
+
+    start = "2026-12-10"
+    with patch("stock_data.api.routes.helpers.get_trade_date_before", side_effect=OperationalError):
+        expanded = _expand_indicator_lookback(["ma"], start, "d", use_trade_calendar=True)
+
+    assert expanded == _expand_indicator_lookback(["ma"], start, "d")
 
 
 @patch("stock_data.api.routes.helpers.is_trade_date", return_value=True)

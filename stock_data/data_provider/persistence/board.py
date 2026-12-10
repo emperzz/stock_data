@@ -7,16 +7,12 @@ upstream API calls which are slow and may fail.
 
 import logging
 import sqlite3
-from datetime import datetime, timedelta
-from datetime import time as _dt_time
-from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo
-
-if TYPE_CHECKING:
-    pass
+from datetime import datetime
 from typing import Any
 
 from ..base import DataFetchError
+from ..core.types import safe_float
+from ..market_quotes import get_market_quotes
 from . import db
 from ._refresh import DailyRefreshTracker
 from .db import get_connection, get_db_path
@@ -25,84 +21,13 @@ logger = logging.getLogger(__name__)
 
 
 def get_cached_market_quotes(manager) -> list | None:
-    """Read the /api/v1/stocks full-market quote cache. On miss, fetch
-    and write back. Returns the unsorted, unsliced upstream list, or
-    None on upstream failure.
-
-    Reuses the same cache namespace (stock_list_quote:csi) and TTL
-    (60s intraday, 7d close-tagged slow) as /stocks?include_quote=true,
-    so any request that touches /stocks naturally warms this cache.
-
-    Cache hit = zero upstream. Cache miss + fetch fail = None, which
-    leaves suffix rows at None in the caller — never raises, by
-    contract (the route layer's include_quote path is best-effort).
-
-    Added 2026-07-30 alongside the cross-endpoint quote-cache fillup
-    for /boards/{code}/stocks suffix rows.
-
-    Note: intraday/slow-cache branch + (date, session) tag for slow
-    cache write are inlined here rather than extracted to helpers
-    (avoids duplicating /stocks route's _is_intraday / _latest_past_close,
-    and there's only one call site).
-    """
-    from datetime import date as _date
-
-    from ...api.cache import (
-        cached_lookup,
-        cached_store,
-        get_stock_list_quote_cache,
-        get_stock_list_quote_slow,
-    )
-    from . import trade_calendar
-
-    cache_key = "stock_list_quote:csi"
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    today = now.date()
-    t = now.time()
-    is_trade_day = trade_calendar.is_trade_date(today.isoformat())
-    # Inlined: intraday = 09:15-11:30 or 13:00-15:00 on a trade day.
-    in_intraday = is_trade_day and (
-        (_dt_time(9, 15) <= t < _dt_time(11, 30)) or (_dt_time(13, 0) <= t < _dt_time(15, 0))
-    )
-
-    if in_intraday:
-        hit = cached_lookup(get_stock_list_quote_cache, cache_key, "stock_list_quote")
-        if hit is not None:
-            return hit[0]
-    else:
-        hit = cached_lookup(get_stock_list_quote_slow, cache_key, "stock_list_quote")
-        if hit is not None:
-            _, _, cached_quotes, _ = hit
-            if cached_quotes is not None:
-                return cached_quotes
-
-    # Cache miss → fetch
-    quotes, source = manager.get_realtime_quotes("csi")
-    if not quotes:
+    """Get the shared full-market quotes for best-effort board enrichment."""
+    try:
+        quotes, _ = get_market_quotes(manager)
+    except DataFetchError as exc:
+        logger.warning("[BoardCache] Market quote enrichment unavailable: %s", exc)
         return None
-
-    if in_intraday:
-        cached_store(get_stock_list_quote_cache, cache_key, (quotes, source))
-    else:
-        # Inlined: pick (date, session) for the slow-cache tag — mirrors
-        # /stocks route's _latest_past_close. Falls back to (today,
-        # "afternoon") on empty calendar.
-        if not is_trade_day or t < _dt_time(11, 30):
-            prev = trade_calendar.get_latest_trade_date_on_or_before(
-                (today - timedelta(days=1)).isoformat()
-            )
-            target_date = _date.fromisoformat(prev) if prev else today
-            target_session = "afternoon"
-        elif t < _dt_time(15, 0):
-            target_date, target_session = today, "morning"
-        else:
-            target_date, target_session = today, "afternoon"
-        cached_store(
-            get_stock_list_quote_slow,
-            cache_key,
-            (target_date, target_session, quotes, source),
-        )
-    return quotes
+    return quotes or None
 
 
 _refresh_tracker = DailyRefreshTracker()
@@ -877,9 +802,8 @@ def get_board_stocks(
 ) -> tuple[list, str, str, str | None, bool, int]:
     """Get stocks belonging to a board with automatic refresh.
 
-    Cache is keyed on the public board_code (not on source — a row written
-    by one source is never served to another; see spec §7). Cache hits
-    return origin="persistence".
+    Membership snapshots are keyed by public board_code and source. Cache
+    hits return origin="persistence".
 
     Cache miss: ONE source, ONE tier, no cross-source fallback (spec §2 D2).
 
@@ -887,11 +811,13 @@ def get_board_stocks(
         (90+ concept / 150-180 industry), addressed by the public
         platecode, no quote columns. Falls back to the SQLite copy on
         upstream failure (reason="stale_after_upstream_failure").
-      * ``include_quote=True`` → the THS AJAX endpoint: `top_n` rows,
+      * ``include_quote=True, top_n <= 50`` → the THS AJAX endpoint: `top_n` rows,
         addressed by THS's internal **cid**, hard-capped at 50 by
         upstream. Quote fields are then union-filled from the /stocks
         full-market quote cache. An unresolvable cid returns
         ``reason="cid_unresolved"``.
+      * ``include_quote=True, top_n > 50`` → the full THS F10 membership.
+        Persist the full result, then enrich, rank and limit the response.
 
     ``source`` is strictly routed: ``?source=ths`` never reaches zzshare
     and vice versa. Before 2026-09-11 ``?source=ths`` + include_quote=False
@@ -907,8 +833,7 @@ def get_board_stocks(
         sort_by: Forwarded to THS (supported set only). Default None =
             THS default (currently ``"change_pct"``).
         sort_order: ``"asc"`` / ``"desc"``. Default ``"desc"``.
-        top_n: Max AJAX rows. Default 50; THS's upstream hard cap for that
-            endpoint is also 50.
+        top_n: Maximum THS quote rows. Above 50, select the full F10 page.
 
     Returns:
         6-tuple ``(stocks, origin, effective_source, reason,
@@ -924,12 +849,10 @@ def get_board_stocks(
             ``"stale_after_upstream_failure"`` when a stale cache copy was
             served; ``None`` otherwise (route maps an empty result with no
             reason to HTTP 404).
-          - ``quote_truncated`` — ``len(stocks) >= top_n`` on the AJAX
-            tier: True means "possibly cut off at the cap", which is the
-            honest answer even for a board that genuinely has exactly
-            ``top_n`` members. Always False on the F10 tier.
-          - ``quote_total_in_board`` — best-effort count; the larger of
-            the pre-refresh cache size and what we are returning.
+          - ``quote_truncated`` — True if the AJAX result reaches the cap
+            or the F10 result is larger than the requested limit.
+          - ``quote_total_in_board`` — full F10 count when available, otherwise
+            the larger of the cached membership and the result count.
     """
     init_schema()
 
@@ -1017,22 +940,13 @@ def get_board_stocks(
     #
     # eastmoney (BKxxxx) and zhitu (sw_xxx) take their own board_code straight
     # through and keep the single AJAX-shaped call they always had.
-    if source == "ths" and top_n > 50:
+    full_membership = source == "ths" and top_n > 50
+    if full_membership:
         stocks, origin = manager.get_board_stocks_full(
             board_code=board_code,
             source=source,
             board_type=board_type_resolved,
         )
-        if len(stocks) > top_n:
-            stocks = stocks[:top_n]
-        # F10 carries no sort order and no quote columns; sort in-process so
-        # the caller's sort_by contract still holds on this tier.
-        if sort_by is not None:
-            stocks = sorted(
-                stocks,
-                key=lambda r: r.get(sort_by) or 0,
-                reverse=(sort_order == "desc"),
-            )
     else:
         fetch_code = board_code
         fetch_kwargs: dict = {}
@@ -1057,6 +971,11 @@ def get_board_stocks(
     if not stocks:
         return [], origin, source, None, False, cached_count
 
+    total = len(stocks)
+    if full_membership or source != "ths":
+        # Only the THS AJAX tier returns a ranked subset of the membership.
+        update_cached_board_stocks(board_code, source, stocks)
+
     # Union-fill quote fields from the /stocks full-market quote cache.
     # THS's 14 AJAX columns lack open/high/low/prev_close/volume; the cache
     # supplies them without a second upstream call.
@@ -1064,9 +983,20 @@ def get_board_stocks(
     if cached_quotes:
         stocks = _enrich_rows_with_market_quote(stocks, cached_quotes)
 
-    update_cached_board_stocks(board_code, source, stocks)
-    quote_truncated = len(stocks) >= top_n
-    return stocks, origin, source, None, quote_truncated, max(cached_count, len(stocks))
+    if full_membership:
+        sort_field = "turnover_rate" if sort_by == "turnover_pct" else sort_by or "change_pct"
+
+        def rank(row: dict) -> tuple[bool, float]:
+            value = safe_float(row.get(sort_field))
+            if value is None:
+                return True, 0.0
+            return False, -value if sort_order == "desc" else value
+
+        stocks = sorted(stocks, key=rank)
+        return stocks[:top_n], origin, source, None, total > top_n, total
+
+    quote_truncated = source == "ths" and total >= top_n
+    return stocks, origin, source, None, quote_truncated, max(cached_count, total)
 
 
 def resolve_board_types(
