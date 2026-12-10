@@ -50,6 +50,7 @@ from .fetchers.baostock_fetcher import BaostockFetcher
 from .fetchers.cls_fetcher import ClsFetcher
 from .fetchers.cninfo_fetcher import CninfoFetcher
 from .fetchers.eastmoney_fetcher import EastMoneyFetcher
+from .fetchers.fuyao_fetcher import FuyaoFetcher  # noqa: E402
 from .fetchers.tencent_fetcher import TencentFetcher
 from .fetchers.ths_fetcher import ThsFetcher
 from .fetchers.tushare_fetcher import TushareFetcher
@@ -109,6 +110,7 @@ __all__ = [
     "ClsFetcher",
     "CninfoFetcher",
     "EastMoneyFetcher",
+    "FuyaoFetcher",
     "TencentFetcher",
     "ThsFetcher",
     "TushareFetcher",

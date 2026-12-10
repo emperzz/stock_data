@@ -699,9 +699,7 @@ class DataFetcherManager:
     def get_stock_news(self, code: str, limit: int = 20) -> tuple[list[dict], str]:
         """Get stock-specific news feed via STOCK_NEWS-capable fetchers.
 
-        Capability-based routing: only fetchers that declare ``STOCK_NEWS``
-        are tried. EastMoney is currently the sole fetcher declaring this
-        capability (np-listapi endpoint).
+        The default order is EastMoney, Fuyao (when configured), then THS.
 
         Returns:
             Tuple of (list_of_news_items, fetcher_name).
@@ -1615,6 +1613,7 @@ def get_builtin_fetcher_classes() -> list[type[BaseFetcher]]:
     from .fetchers.cls_fetcher import ClsFetcher
     from .fetchers.cninfo_fetcher import CninfoFetcher
     from .fetchers.eastmoney_fetcher import EastMoneyFetcher
+    from .fetchers.fuyao_fetcher import FuyaoFetcher
     from .fetchers.myquant_fetcher import MyquantFetcher
     from .fetchers.tencent_fetcher import TencentFetcher
     from .fetchers.ths_fetcher import ThsFetcher
@@ -1634,6 +1633,8 @@ def get_builtin_fetcher_classes() -> list[type[BaseFetcher]]:
         TencentFetcher,
         EastMoneyFetcher,
         BaiduFetcher,
+        # Stable priority sorting puts Fuyao before THS when both use priority 7.
+        FuyaoFetcher,
         ThsFetcher,
         CninfoFetcher,
         ClsFetcher,

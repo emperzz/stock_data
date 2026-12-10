@@ -70,8 +70,9 @@ def test_ths_declares_stock_news_capability():
     assert DataCapability.STOCK_NEWS in ThsFetcher.supported_data_types
 
 
-def test_get_stock_news_falls_back_from_eastmoney_to_ths():
+def test_get_stock_news_falls_back_from_eastmoney_to_ths(monkeypatch):
     """EastMoney raises → manager falls through to Ths."""
+    monkeypatch.delenv("FUYAO_TOKEN", raising=False)
     mgr = _make_manager()
     fetchers = mgr._filter_by_capability("csi", DataCapability.STOCK_NEWS)
     by_name = {f.name: f for f in fetchers}

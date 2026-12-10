@@ -333,11 +333,22 @@ GET /api/v1/stocks/{code}/news?limit=20
 |-----------|------|---------|-------------|
 | `limit` | int | 20 | Item count (1-100) |
 
-Routed via `STOCK_NEWS` capability. **EastMoney** (P6) np-listapi is
-primary (per-stock news feed rendered as "个股资讯" on the EastMoney
-quote page); **THS** (P7, news.10jqka timeline API) is the failover.
-Cached 60s. Distinct from `/news/search` (which needs a keyword or
-中文 stock name); this endpoint takes a 6-digit code directly.
+The default `STOCK_NEWS` order is EastMoney → Fuyao → THS. Fuyao is
+available when `FUYAO_TOKEN` is set and `FUYAO_ENABLED` is enabled (the
+default). Empty results and failed requests continue to the next provider.
+`source` identifies the fetcher that supplied `data`. When every available
+provider returns an empty list, the response has `data: []` and an empty
+`source`.
+
+Fuyao queries A shares on the Shanghai, Shenzhen, and Beijing exchanges.
+It follows the upstream cursor and deduplicates by article ID before
+applying `limit`. It uses the publisher as `media_name` and converts the
+publication timestamp to Shanghai local time. A failed continuation page
+or a repeated cursor triggers failover. [Fuyao stock news API](https://fuyao.aicubes.cn/docs/api-reference/news-stock-timeline/)
+
+Responses are cached in-process by stock code and `limit` for 300 seconds
+by default (`CACHE_TTL_NEWS_SEARCH`). This endpoint takes a stock code
+directly. `/news/search` takes a keyword or stock name.
 
 > The THS failover leg's upstream only reports a date, so its
 > `publish_time` equals `publish_date` rather than inventing a time.

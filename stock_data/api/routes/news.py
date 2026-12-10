@@ -187,11 +187,10 @@ def get_stock_news(
     stock_code: str = Path(max_length=20, description="股票代码 (e.g. 600519)"),
     limit: int = Query(default=20, ge=1, le=100, description="条数 1-100"),
 ) -> StockNewsResponse:
-    """Get news feed for a specific stock via EastMoney np-listapi.
+    """Get the per-stock news feed using provider failover.
 
     Distinct from /news/search (which needs a keyword/中文 stock name);
-    this endpoint takes a 6-digit code directly and returns the stock's
-    dedicated news feed (rendered as "个股资讯" on the EastMoney quote page).
+    this endpoint takes the stock code directly.
     """
     manager = get_manager()
     items, source = manager.get_stock_news(stock_code, limit=limit)
