@@ -1,9 +1,9 @@
 """Live-network probe for P3-a5 (M8): Tencent index daily ``amount`` semantic.
 
 Background (architecture-review-2026-07-16.md §M8):
-  akshare/index_norm.py `_INDEX_TX_MAP` renames upstream ``amount`` → ``volume``
-  while Sina/EM use ``volume`` → ``volume``. If Tencent's ``amount`` is actually
-  成交额 (yuan), then volume would be wildly wrong (量级差 1000x+).
+  The retired Akshare index history path mapped Tencent's ``amount`` column to
+  ``volume``. At the time, the question was whether Tencent's ``amount`` meant
+  成交额 (yuan), which would have produced an incorrect share count.
 
 This probe hits Tencent's index daily endpoint directly for 000300 (HS300) and:
   1. Prints the magnitude of the amount column.

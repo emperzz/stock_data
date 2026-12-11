@@ -14,10 +14,10 @@ Both share ``/api/v1`` as the top-level prefix.
 from fastapi import APIRouter, HTTPException, Path, Query
 
 from ..cache import (
+    NEWS_CONTENT_CACHE,
+    NEWS_FLASH_CACHE,
+    NEWS_SEARCH_CACHE,
     cache_endpoint,
-    get_news_content_cache,
-    get_news_flash_cache,
-    get_news_search_cache,
     make_news_content_cache_key,
     make_news_flash_cache_key,
     make_news_search_cache_key,
@@ -56,7 +56,7 @@ news_router = APIRouter()
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_news_search_cache(),
+    NEWS_SEARCH_CACHE,
     key_builder=lambda q, from_, to, limit: make_news_search_cache_key(q, from_, to, limit),
     hit_label="news_search",
 )
@@ -98,7 +98,7 @@ def search_news(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_news_flash_cache(),
+    NEWS_FLASH_CACHE,
     key_builder=lambda limit: make_news_flash_cache_key(limit),
     hit_label="news_flash",
 )
@@ -134,7 +134,7 @@ def get_flash_news(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_news_content_cache(),
+    NEWS_CONTENT_CACHE,
     key_builder=lambda url: make_news_content_cache_key(url),
     hit_label="news_content",
 )
@@ -179,7 +179,7 @@ def get_news_content(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_news_search_cache(),
+    NEWS_SEARCH_CACHE,
     key_builder=lambda stock_code, limit: make_news_stock_cache_key(stock_code, limit),
     hit_label="news_stock",
 )

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from stock_data.api.cache import get_quote_cache
+from stock_data.api.cache import QUOTE_CACHE
 from stock_data.api.routes import reset_manager, stocks
 from stock_data.data_provider.core.types import UnifiedRealtimeQuote
 from stock_data.data_provider.persistence import stock_list
@@ -55,11 +55,11 @@ def test_stocks_quote_accepts_no_params(client, tmp_db, monkeypatch):
     quote = UnifiedRealtimeQuote(code="600519", price=1500)
     mgr = SimpleNamespace(get_realtime_quote=lambda code: quote)
     monkeypatch.setattr(stocks, "get_manager", lambda: mgr)
-    get_quote_cache().clear()
+    QUOTE_CACHE.clear()
 
     r = client.get("/api/v1/stocks/600519/quote")
 
-    get_quote_cache().clear()
+    QUOTE_CACHE.clear()
     assert r.status_code == 200, r.text
     assert r.json()["current_price"] == 1500
 

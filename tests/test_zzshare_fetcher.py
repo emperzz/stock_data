@@ -472,8 +472,8 @@ class TestDailyKline:
         with pytest.raises(DataFetchError, match="No data"):
             fetcher.get_kline_data("600519", "2026-05-01", "2026-05-03")
 
-    def test_fetch_raw_data_minute_single_day(self):
-        """_fetch_raw_data(frequency="5") routes through api.stk_mins for a single day."""
+    @pytest.mark.parametrize(("frequency", "sdk_frequency"), [("5", "5min"), ("15", "15min")])
+    def test_minute_kline_normalizes_single_day(self, frequency, sdk_frequency):
 
         fetcher = ZzshareFetcher()
         fake_api = MagicMock()
@@ -494,16 +494,19 @@ class TestDailyKline:
         ZzshareFetcher._api = fake_api
         ZzshareFetcher._init_attempted = True
 
-        fetcher._fetch_raw_data("600519", "2026-05-20", "2026-05-20", frequency="5")
+        df = fetcher.get_kline_data("600519", "2026-05-20", "2026-05-20", frequency)
 
-        # 验证走的是 stk_mins 而不是 daily
-        assert fake_api.stk_mins.called
+        fake_api.stk_mins.assert_called_once_with(
+            ts_code="600519.SH", trade_time="20260520", freq=sdk_frequency
+        )
         assert not fake_api.daily.called
-        # 验证调用参数
-        call = fake_api.stk_mins.call_args
-        assert call.kwargs["freq"] == "5min"
-        assert call.kwargs["trade_time"] == "20260520"
-        assert call.kwargs["ts_code"] == "600519.SH"
+        assert df["date"].tolist() == [
+            pd.Timestamp("2026-05-20 09:35"),
+            pd.Timestamp("2026-05-20 09:40"),
+            pd.Timestamp("2026-05-20 09:45"),
+        ]
+        assert df["volume"].tolist() == [100_000, 110_000, 120_000]
+        assert "vol" not in df.columns
 
     def test_fetch_raw_data_minute_adjust_ignored(self):
         """adjust='qfq' on minute frequency: must NOT be forwarded to stk_mins."""
@@ -679,113 +682,6 @@ class TestDailyKline:
             fetcher._fetch_raw_data("600519", "2026-05-01", "2026-05-20", frequency="5")
 
         assert any("over 20 days" in r.message for r in caplog.records)
-
-
-# ====================================================================
-# K-line (STOCK_KLINE) — get_intraday_data
-# ====================================================================
-
-
-class TestIntradayKline:
-    def _fetcher_with_api(self, fake_stk_mins):
-        fetcher = ZzshareFetcher()
-        fake_api = MagicMock()
-        fake_api.stk_mins = MagicMock(return_value=fake_stk_mins)
-        ZzshareFetcher._api = fake_api
-        ZzshareFetcher._init_attempted = True
-        return fetcher
-
-    def test_intraday_normalizes_time(self):
-
-        raw = pd.DataFrame(
-            {
-                "ts_code": ["600519.SH"] * 3,
-                "trade_time": ["202605200935", "202605200940", "202605200945"],
-                "open": [1700.0, 1705.0, 1710.0],
-                "high": [1708.0, 1712.0, 1717.0],
-                "low": [1698.0, 1702.0, 1708.0],
-                "close": [1705.0, 1710.0, 1715.0],
-                "vol": [1e5, 1.1e5, 1.2e5],
-                "amount": [1e8, 1.1e8, 1.2e8],
-            }
-        )
-        fetcher = self._fetcher_with_api(raw)
-        df = fetcher.get_intraday_data("600519", period="5")
-        assert "time" in df.columns
-        assert list(df["time"]) == ["09:35:00", "09:40:00", "09:45:00"]
-        assert "vol" not in df.columns
-        assert "volume" in df.columns
-
-    def test_intraday_period_to_freq(self):
-
-        raw = pd.DataFrame(
-            {
-                "ts_code": ["600519.SH"],
-                "trade_time": ["202605200935"],
-                "open": [1700.0],
-                "high": [1708.0],
-                "low": [1698.0],
-                "close": [1705.0],
-                "vol": [1e5],
-                "amount": [1e8],
-            }
-        )
-        fetcher = self._fetcher_with_api(raw)
-        fetcher.get_intraday_data("600519", period="15")
-        call = ZzshareFetcher._api.stk_mins.call_args
-        assert call.kwargs.get("freq") == "15min"
-
-    def test_intraday_adjust_ignored(self):
-        """Minute K has no adjust — adjust param should not be passed."""
-
-        raw = pd.DataFrame(
-            {
-                "ts_code": ["600519.SH"],
-                "trade_time": ["202605200935"],
-                "open": [1700.0],
-                "high": [1708.0],
-                "low": [1698.0],
-                "close": [1705.0],
-                "vol": [1e5],
-                "amount": [1e8],
-            }
-        )
-        fetcher = self._fetcher_with_api(raw)
-        fetcher.get_intraday_data("600519", period="5", adjust="qfq")
-        call = ZzshareFetcher._api.stk_mins.call_args
-        assert "adj" not in call.kwargs
-        assert "adjust" not in call.kwargs
-
-    def test_intraday_date_is_yyyymmdd_format(self):
-        """trade_time passed to SDK should be YYYYMMDD (no dashes)."""
-
-        raw = pd.DataFrame(
-            {
-                "ts_code": ["600519.SH"],
-                "trade_time": ["202605200935"],
-                "open": [1700.0],
-                "high": [1708.0],
-                "low": [1698.0],
-                "close": [1705.0],
-                "vol": [1e5],
-                "amount": [1e8],
-            }
-        )
-        fetcher = self._fetcher_with_api(raw)
-        fetcher.get_intraday_data("600519", period="5")
-        call = ZzshareFetcher._api.stk_mins.call_args
-        # trade_time is the date in YYYYMMDD format (8 digits, no dashes)
-        trade_time = call.kwargs.get("trade_time", "")
-        assert len(trade_time) == 8
-        assert "-" not in trade_time
-        assert trade_time.isdigit()
-
-    def test_intraday_sdk_unavailable_returns_none(self, monkeypatch):
-        monkeypatch.delenv("ZZSHARE_TOKEN", raising=False)
-        with patch("importlib.util.find_spec", return_value=None):
-            fetcher = ZzshareFetcher()
-            result = fetcher.get_intraday_data("600519", period="5")
-            assert result is None
 
 
 class TestFetchMinuteKline:

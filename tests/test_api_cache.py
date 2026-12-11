@@ -63,7 +63,7 @@ class TestCacheEndpointRespectsDisable:
             return {"args": args, "kwargs": kwargs, "n": calls["n"]}
 
         @cache_mod.cache_endpoint(
-            cache_fn=lambda *a, **kw: isolated,
+            isolated,
             key_builder=lambda *a, **kw: "k",
             hit_label="unit-test",
         )
@@ -103,7 +103,7 @@ class TestCacheEndpointRespectsDisable:
             return calls["n"]
 
         @cache_mod.cache_endpoint(
-            cache_fn=lambda *a, **kw: isolated,
+            isolated,
             key_builder=lambda *a, **kw: "k",
             hit_label="unit-test",
         )
@@ -291,17 +291,17 @@ class TestFinancialCacheKeys:
 
     def test_cache_slots_distinct_instances(self):
         from stock_data.api.cache import (
-            get_financial_history_cache,
-            get_financial_snapshot_cache,
-            get_main_business_cache,
+            FINANCIAL_HISTORY_CACHE,
+            FINANCIAL_SNAPSHOT_CACHE,
+            MAIN_BUSINESS_CACHE,
         )
 
         a, b, c = (
-            get_financial_snapshot_cache(),
-            get_financial_history_cache(),
-            get_main_business_cache(),
+            FINANCIAL_SNAPSHOT_CACHE,
+            FINANCIAL_HISTORY_CACHE,
+            MAIN_BUSINESS_CACHE,
         )
-        assert a is get_financial_snapshot_cache()
+        assert a is FINANCIAL_SNAPSHOT_CACHE
         assert len({id(a), id(b), id(c)}) == 3
 
 

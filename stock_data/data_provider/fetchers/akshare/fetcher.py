@@ -20,17 +20,6 @@ from ...base import (
 from ...core.types import RealtimeSource, UnifiedRealtimeQuote, safe_float, safe_int
 from ...utils.code_converter import to_akshare_format
 from ...utils.normalize import get_index_type, is_index_code
-from .index_norm import (
-    _INDEX_EM_MAP,
-    _INDEX_EM_NUMERIC,
-    _INDEX_SINA_MAP,
-    _INDEX_SINA_NUMERIC,
-    _INDEX_TX_MAP,
-    _INDEX_TX_NUMERIC,
-    filter_by_date,
-    normalize_index_df,
-    normalize_intraday_df,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -349,35 +338,6 @@ class AkshareFetcher(BaseFetcher):
             )
             return None
 
-    def get_stock_name(self, stock_code: str) -> str | None:
-        """Get stock name from Akshare stock info."""
-        try:
-            import akshare as ak
-
-            code = normalize_stock_code(stock_code)
-
-            # A-share: use stock_info_a_code_name
-            if code.startswith(("6", "5", "0", "3")):
-                df = ak.stock_info_a_code_name()
-                if df is not None and not df.empty:
-                    match = df[df["code"] == code]
-                    if not match.empty:
-                        return str(match.iloc[0].get("name", "")).strip()
-
-            # HK: use stock_hk_spot_em
-            if is_hk_market(stock_code):
-                df = ak.stock_hk_spot_em()
-                if df is not None and not df.empty:
-                    symbol = code.replace("HK", "").zfill(5)
-                    match = df[df["代码"] == symbol]
-                    if not match.empty:
-                        return str(match.iloc[0].get("名称", "")).strip()
-
-        except Exception as e:
-            logger.warning(f"[AkshareFetcher] get_stock_name failed: {e}")
-
-        return None
-
     def get_all_stocks(self, market: str = "cn") -> list:
         """
         Get all available stocks for a market.
@@ -450,86 +410,6 @@ class AkshareFetcher(BaseFetcher):
         except Exception as e:
             logger.warning(f"[AkshareFetcher] get_trade_calendar failed: {e}")
         return None
-
-    def get_intraday_data(
-        self, stock_code: str, period: str = "5", adjust: str = ""
-    ) -> pd.DataFrame | None:
-        """Get intraday minute-level data.
-
-        Strategy:
-        1. Try stock_zh_a_hist_min_em (Eastmoney, supports period+adjust+date range)
-        2. Fallback to stock_zh_a_minute (Sina, supports period+adjust)
-
-        Args:
-            stock_code: Stock code (e.g., 600519, 000001)
-            period: Minute period - "1", "5", "15", "30", "60"
-            adjust: Adjustment type - ""=不复权, "qfq"=前复权, "hfq"=后复权
-
-        Returns:
-            DataFrame with columns: time, open, high, low, close, volume, amount
-            or None if not supported.
-        """
-        try:
-            # Convert code: 600519 -> 600519 (A-share), normalize for index
-            code = normalize_stock_code(stock_code)
-            is_index = is_index_code(stock_code)
-            if is_index:
-                index_type = get_index_type(stock_code)
-                if index_type != "csi":
-                    return None  # Only CSI indices supported for intraday
-
-            # Map adjust: API format
-            adj_map = {"": "", "qfq": "qfq", "hfq": "hfq"}
-            adj_value = adj_map.get(adjust, "")
-
-            # Try EM first (stock_zh_a_hist_min_em)
-            df = self._fetch_intraday_em(code, period, adj_value)
-            if df is not None and not df.empty:
-                return df
-
-            # Fallback to Sina (stock_zh_a_minute)
-            df = self._fetch_intraday_sina(code, period, adj_value)
-            return df
-
-        except Exception as e:
-            logger.warning(f"[AkshareFetcher] get_intraday_data failed: {e}")
-            return None
-
-    def _fetch_intraday_em(self, code: str, period: str, adjust: str) -> pd.DataFrame | None:
-        """Fetch via stock_zh_a_hist_min_em."""
-        try:
-            from datetime import date
-
-            import akshare as ak
-
-            today = date.today().strftime("%Y-%m-%d")
-            start = f"{today} 09:30:00"
-            end = f"{today} 15:00:00"
-
-            df = ak.stock_zh_a_hist_min_em(
-                symbol=code, start_date=start, end_date=end, period=period, adjust=adjust
-            )
-            if df is None or df.empty:
-                return None
-            return normalize_intraday_df(df)
-        except Exception as e:
-            logger.debug(f"[AkshareFetcher] EM intraday failed: {e}")
-            return None
-
-    def _fetch_intraday_sina(self, code: str, period: str, adjust: str) -> pd.DataFrame | None:
-        """Fetch via stock_zh_a_minute. Sina uses ``"day"`` as the time column."""
-        try:
-            import akshare as ak
-
-            # Sina format: sh600519 or sz000001
-            symbol = f"sh{code}" if code.startswith(("6", "5")) else f"sz{code}"
-            df = ak.stock_zh_a_minute(symbol=symbol, period=period, adjust=adjust)
-            if df is None or df.empty:
-                return None
-            return normalize_intraday_df(df, time_col="day")
-        except Exception as e:
-            logger.debug(f"[AkshareFetcher] Sina intraday failed: {e}")
-            return None
 
     def get_index_realtime_quote(self, index_code: str) -> UnifiedRealtimeQuote | None:
         """Get realtime quote for a CSI index.
@@ -614,122 +494,6 @@ class AkshareFetcher(BaseFetcher):
                 f"[AkshareFetcher] get_index_realtime_quote failed for {index_code}",
                 exc_info=True,
             )
-            return None
-
-    def get_index_historical(
-        self,
-        index_code: str,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        period: str = "d",
-    ) -> pd.DataFrame | None:
-        """Get historical K-line data for a CSI index.
-
-        Tries in order: stock_zh_index_daily (Sina) -> stock_zh_index_daily_tx (Tencent) ->
-        stock_zh_index_daily_em (EM).
-
-        Args:
-            index_code: Index code (e.g., 000300, 399006)
-            start_date: Start date (YYYY-MM-DD)
-            end_date: End date (YYYY-MM-DD)
-            period: K-line period - 'd'=daily, 'w'=weekly, 'm'=monthly
-
-        Returns:
-            DataFrame with columns: date, open, high, low, close, volume, amount, pct_chg
-            or None if not available.
-        """
-        try:
-            import akshare as ak
-
-            code = normalize_stock_code(index_code)
-
-            # Determine Sina/Tencent prefix
-            prefix = "sh" if code.startswith(("6", "5", "0")) else "sz"
-            sina_symbol = f"{prefix}{code}"
-
-            # Try stock_zh_index_daily (Sina)
-            try:
-                df = ak.stock_zh_index_daily(symbol=sina_symbol)
-                if df is not None and not df.empty:
-                    df = normalize_index_df(
-                        df, code, _INDEX_SINA_MAP, numeric_cols=_INDEX_SINA_NUMERIC
-                    )
-                    if start_date or end_date:
-                        df = filter_by_date(df, start_date, end_date)
-                    return df
-            except Exception as e:
-                logger.debug(f"[AkshareFetcher] stock_zh_index_daily failed: {e}")
-
-            # Try stock_zh_index_daily_tx (Tencent)
-            try:
-                df = ak.stock_zh_index_daily_tx(
-                    symbol=sina_symbol,
-                    start_date=(start_date or "").replace("-", ""),
-                    end_date=(end_date or "").replace("-", ""),
-                )
-                if df is not None and not df.empty:
-                    df = normalize_index_df(df, code, _INDEX_TX_MAP, numeric_cols=_INDEX_TX_NUMERIC)
-                    return df
-            except Exception as e:
-                logger.debug(f"[AkshareFetcher] stock_zh_index_daily_tx failed: {e}")
-
-            # Try stock_zh_index_daily_em (EM)
-            try:
-                df = ak.stock_zh_index_daily_em(
-                    symbol=code,
-                    start_date=start_date.replace("-", "") if start_date else "19900101",
-                    end_date=end_date.replace("-", "") if end_date else "20500101",
-                )
-                if df is not None and not df.empty:
-                    df = normalize_index_df(df, code, _INDEX_EM_MAP, numeric_cols=_INDEX_EM_NUMERIC)
-                    return df
-            except Exception as e:
-                logger.debug(f"[AkshareFetcher] stock_zh_index_daily_em failed: {e}")
-
-            return None
-
-        except Exception as e:
-            logger.warning(f"[AkshareFetcher] get_index_historical failed: {e}")
-            return None
-
-    def get_index_intraday(self, index_code: str, period: str = "5") -> pd.DataFrame | None:
-        """Get intraday minute-level data for a CSI index.
-
-        Args:
-            index_code: Index code (e.g., 000300, 399006)
-            period: Minute period - "1", "5", "15", "30", "60"
-
-        Returns:
-            DataFrame with columns: time, open, high, low, close, volume, amount
-            or None if not available.
-        """
-        try:
-            from datetime import date, datetime
-
-            import akshare as ak
-
-            code = normalize_stock_code(index_code)
-
-            today = date.today()
-            start_dt = datetime.combine(today, datetime.min.time().replace(hour=9, minute=30))
-            end_dt = datetime.combine(today, datetime.min.time().replace(hour=15, minute=0))
-
-            start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S")
-            end_str = end_dt.strftime("%Y-%m-%d %H:%M:%S")
-
-            df = ak.index_zh_a_hist_min_em(
-                symbol=code,
-                period=period,
-                start_date=start_str,
-                end_date=end_str,
-            )
-            if df is None or df.empty:
-                return None
-
-            return normalize_intraday_df(df)
-
-        except Exception as e:
-            logger.warning(f"[AkshareFetcher] get_index_intraday failed: {e}")
             return None
 
     def get_zt_pool(self, pool_type: str, date: str) -> list[dict] | None:

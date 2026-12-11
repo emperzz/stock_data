@@ -17,8 +17,8 @@ from ...data_provider.fetchers.cls_fetcher import (
     CLS_SUBJECT_MORNING_BRIEFING,
     CLS_SUBJECT_NAMES,
 )
-from ...data_provider.manager import DataFetcherManager
-from ..cache import cache_endpoint, get_cls_feed_cache, make_cls_feed_cache_key
+from ...data_provider.utils.normalize import source_slug
+from ..cache import CLS_FEED_CACHE, cache_endpoint, make_cls_feed_cache_key
 from ..endpoint_meta import endpoint_meta
 from ..schemas import ClsFeedResponse
 from .errors import map_errors
@@ -108,7 +108,7 @@ def _make_cls_route(
     )
     @map_errors
     @cache_endpoint(
-        cache_fn=lambda *args, **kwargs: get_cls_feed_cache(),
+        CLS_FEED_CACHE,
         key_builder=lambda date: make_cls_feed_cache_key(cache_namespace, date),
         hit_label=hit_label,
     )
@@ -121,13 +121,13 @@ def _make_cls_route(
             raise HTTPException(status_code=404, detail=not_found_msg.format(date=date))
         # source is the fetcher class name (e.g. "ClsFetcher"); CLAUDE.md
         # requires the slug form ("cls") in the response.
-        source_slug = DataFetcherManager._derive_slug(source)
+        slug = source_slug(source)
         return ClsFeedResponse(
             subject=subject,
             subject_id=subject_id,
             date=date,
             article=article,
-            source=source_slug,
+            source=slug,
         )
 
     return handler

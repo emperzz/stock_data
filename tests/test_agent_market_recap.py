@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from stock_data.api.cache import get_quote_cache, make_market_recap_cache_key
+from stock_data.api.cache import QUOTE_CACHE, make_market_recap_cache_key
 from stock_data.api.routes import agent as agent_mod
 from stock_data.api.schemas import (
     IndexQuote,
@@ -18,7 +18,7 @@ from stock_data.api.schemas import (
 def _clear_market_recap_cache():
     """Ensure each test starts with a clean 60s cache window."""
     cache_key = make_market_recap_cache_key(20, True, True)
-    get_quote_cache().pop(cache_key, None)
+    QUOTE_CACHE.pop(cache_key, None)
     yield
 
 

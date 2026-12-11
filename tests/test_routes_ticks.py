@@ -7,13 +7,12 @@ today 固定 2026-10-12（周一，归档内）；2026-10-09 历史交易日；
 2026-10-10 周六非交易日；2026-01-05 早于归档起点。
 """
 
-from datetime import date as _real_date
 from datetime import datetime, timezone
 
 import pytest
 
 from stock_data.api import cache as api_cache
-from stock_data.api.cache import get_ticks_cache
+from stock_data.api.cache import TICKS_CACHE
 from stock_data.api.routes import stocks as stocks_mod
 from stock_data.data_provider.base import DataFetchError
 from stock_data.data_provider.persistence import stock_list, trade_calendar
@@ -29,12 +28,6 @@ _TICKS = [
     {"time": "09:15:03", "price": 9.7, "volume": 18100, "side": "neutral"},
     {"time": "15:00:00", "price": 9.67, "volume": 668800, "side": "sell"},
 ]
-
-
-class _FakeDate:
-    @staticmethod
-    def today():
-        return _real_date(2026, 10, 12)
 
 
 class _FakeDateTime(datetime):
@@ -75,13 +68,12 @@ def wired(tmp_db, monkeypatch):
             {"code": "920000", "name": "艾可蓝"},
         ],
     )
-    monkeypatch.setattr(stocks_mod, "_date", _FakeDate)
     monkeypatch.setattr(stocks_mod, "datetime", _FakeDateTime)
     stub = _StubManager()
     monkeypatch.setattr(stocks_mod, "get_manager", lambda: stub)
-    get_ticks_cache().clear()
+    TICKS_CACHE.clear()
     yield stub
-    get_ticks_cache().clear()
+    TICKS_CACHE.clear()
 
 
 def _url(code="600519", date=None):
@@ -122,7 +114,7 @@ class TestOkStates:
         assert j["data_available_from"] is None
         assert j["stock_code"] == "600519" and j["name"] == "浦发银行"
 
-        get_ticks_cache().clear()  # 绕过 TTL，验证 DB 命中
+        TICKS_CACHE.clear()  # 绕过 TTL，验证 DB 命中
         r2 = client.get(_url(date=HIST))
         assert r2.json()["source"] == "persistence"
         assert len(wired.tick_calls) == 1
@@ -149,7 +141,7 @@ class TestOkStates:
 
     def test_compact_yyyymmdd_date_accepted(self, client, wired):
         """_fin_query_date 接受 YYYYMMDD 并回发 ISO；响应 date 恒 YYYY-MM-DD。"""
-        get_ticks_cache().clear()
+        TICKS_CACHE.clear()
         r = client.get(_url(date="20261009"))
         assert r.status_code == 200
         assert r.json()["date"] == HIST

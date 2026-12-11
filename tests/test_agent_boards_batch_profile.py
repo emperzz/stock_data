@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import random
 from unittest.mock import MagicMock
 
@@ -96,24 +95,18 @@ def reset_before_test():
     reset_manager()
     from stock_data.api import cache as api_cache
 
-    for getter_name in (
-        "get_quote_cache",
-        "get_index_quote_cache",
-        "get_history_cache",
-        "get_pools_cache",
-        "get_stock_info_cache",
-        "get_news_flash_cache",
-        "get_cls_feed_cache",
-        "get_dragontiger_cache",
+    for response_cache in (
+        api_cache.QUOTE_CACHE,
+        api_cache.INDEX_QUOTE_CACHE,
+        api_cache.POOLS_CACHE,
+        api_cache.STOCK_INFO_CACHE,
+        api_cache.NEWS_FLASH_CACHE,
+        api_cache.CLS_FEED_CACHE,
+        api_cache.DRAGONTIGER_CACHE,
     ):
-        getter = getattr(api_cache, getter_name, None)
-        if getter is None:
-            continue
-        with contextlib.suppress(TypeError):
-            getter().clear()
-    for f in ("d", "w", "m", "1", "5", "15", "30", "60"):
-        with contextlib.suppress(Exception):
-            api_cache.get_history_cache(f).clear()
+        response_cache.clear()
+    for frequency in ("d", "w", "m", "1"):
+        api_cache.get_kline_cache(frequency).clear()
     yield
 
 

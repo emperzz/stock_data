@@ -59,9 +59,6 @@ class MockFetcher(BaseFetcher):
             price=101.0,
         )
 
-    def get_stock_name(self, stock_code):
-        return "Test Stock"
-
     def get_all_stocks(self, market="csi"):
         return [{"code": "000001", "name": "Test"}]
 

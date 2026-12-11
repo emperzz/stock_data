@@ -51,7 +51,6 @@ from ...data_provider.persistence import trade_calendar
 from ...data_provider.utils.stats import (
     BOARD_BUCKET_BIN_WIDTH,
     STOCK_BUCKET_BIN_WIDTH,
-    AggregateStats,
     build_board_buckets,
     build_stock_buckets,
     compute_aggregate,
@@ -59,9 +58,9 @@ from ...data_provider.utils.stats import (
 from .._helpers import stock_boards as _stock_boards_helper
 from .._helpers.agent_stock_profile import build_minimal_quote_from_unified, build_stock_profile
 from ..cache import (
+    QUOTE_CACHE,  # reused as generic in-memory slot for agent results
     cached_lookup,
     cached_store,
-    get_quote_cache,  # reused as generic in-memory slot for agent results
     make_boards_overlap_cache_key,
     make_filter_stocks_cache_key,
     make_market_context_cache_key,
@@ -338,9 +337,9 @@ def post_boards_stock_overlap(
     ``errors[]`` without aborting the response.
     """
     cache_key = make_boards_overlap_cache_key(payload.codes)
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_boards_stock_overlap")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_boards_stock_overlap")
     if hit is not None:
-        return _render_agent("boards/stock-overlap", hit, format)
+        return _render_agent(render_boards_overlap_as_md, hit, format)
 
     manager = get_manager()
     sets_out: list[BoardsOverlapSet] = []
@@ -388,8 +387,8 @@ def post_boards_stock_overlap(
         )
 
     result = BoardsOverlapResponse(sets=sets_out, pairs=pairs, errors=errors)
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("boards/stock-overlap", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_boards_overlap_as_md, result, format)
 
 
 @router.post(
@@ -448,9 +447,9 @@ def post_stocks_board_overlap(
       ``jaccard: null`` / ``intersection_count: null``.
     """
     cache_key = make_stocks_board_overlap_cache_key(payload.codes)
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_stocks_board_overlap")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_stocks_board_overlap")
     if hit is not None:
-        return _render_agent("stocks/board-overlap", hit, format)
+        return _render_agent(render_stocks_board_overlap_as_md, hit, format)
 
     manager = get_manager()
     sets_out: list[StocksBoardOverlapStockSet] = []
@@ -559,8 +558,8 @@ def post_stocks_board_overlap(
         )
 
     result = StocksBoardOverlapResponse(sets=sets_out, pairs=pairs, errors=errors)
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("stocks/board-overlap", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_stocks_board_overlap_as_md, result, format)
 
 
 def _row_to_matched(s: dict) -> FilterStocksMatchedStock:
@@ -659,9 +658,9 @@ def post_filter_stocks(
         payload.filters.model_dump(),
         payload.limit,
     )
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_filter_stocks")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_filter_stocks")
     if hit is not None:
-        return _render_agent("boards/filter-stocks", hit, format)
+        return _render_agent(render_filter_stocks_as_md, hit, format)
 
     manager = get_manager()
     try:
@@ -728,8 +727,8 @@ def post_filter_stocks(
             "limit_applied": limit_applied,
         },
     )
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("boards/filter-stocks", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_filter_stocks_as_md, result, format)
 
 
 # ============================================================================
@@ -820,7 +819,7 @@ def _build_stocks_block(manager) -> tuple["StockStats | None", list["MarketStats
             bin_width=STOCK_BUCKET_BIN_WIDTH,
             buckets_template=build_stock_buckets(),
         )
-        return _stock_stats_from_aggregate(agg), errors
+        return StockStats(**asdict(agg)), errors
     except Exception as exc:
         logger.warning(f"[agent/market-stats] stocks failed: {exc}", exc_info=True)
         errors.append(
@@ -863,7 +862,7 @@ def _build_boards_block(manager) -> tuple["BoardStats | None", list["MarketStats
             bin_width=BOARD_BUCKET_BIN_WIDTH,
             buckets_template=build_board_buckets(),
         )
-        boards_stats = _board_stats_from_aggregate(agg, src or "ths")
+        boards_stats = BoardStats(**asdict(agg), source=src or "ths")
         top_gainers, top_losers = _select_top_board_movers(boards, top_n=3)
         boards_stats.top_gainers = top_gainers
         boards_stats.top_losers = top_losers
@@ -893,34 +892,19 @@ def _build_limit_pools_block(
     → null + errors[] entry).
     """
     errors: list[MarketStatsErrorEntry] = []
-    zt: list[dict] | None = None
-    dt: list[dict] | None = None
-
-    try:
-        zt, _src, _ = manager.get_zt_pool(pool_type="zt", date=target_date)
-    except Exception as exc:
-        logger.warning(f"[agent/market-stats] zt_pool failed: {exc}", exc_info=True)
-        errors.append(
-            MarketStatsErrorEntry(
-                block="zt_pool",
-                error=type(exc).__name__,
-                message=str(exc),
+    pools: dict[str, list[dict] | None] = {}
+    for pool_type in ("zt", "dt"):
+        try:
+            pools[pool_type], _src, _ = manager.get_zt_pool(pool_type=pool_type, date=target_date)
+        except Exception as exc:
+            pools[pool_type] = None
+            block = f"{pool_type}_pool"
+            logger.warning(f"[agent/market-stats] {block} failed: {exc}", exc_info=True)
+            errors.append(
+                MarketStatsErrorEntry(block=block, error=type(exc).__name__, message=str(exc))
             )
-        )
 
-    try:
-        dt, _src, _ = manager.get_zt_pool(pool_type="dt", date=target_date)
-    except Exception as exc:
-        logger.warning(f"[agent/market-stats] dt_pool failed: {exc}", exc_info=True)
-        errors.append(
-            MarketStatsErrorEntry(
-                block="dt_pool",
-                error=type(exc).__name__,
-                message=str(exc),
-            )
-        )
-
-    return MarketStatsLimitPools(zt=zt, dt=dt), errors
+    return MarketStatsLimitPools(**pools), errors
 
 
 @router.get(
@@ -1035,7 +1019,7 @@ def get_indices_batch_profile(
         indices=profiles,
         summary=_batch_summary(len(code_list), n_ok, started),
     )
-    return _render_agent("indices/batch-profile", result, format)
+    return _render_agent(render_indices_batch_profile_as_md, result, format)
 
 
 def build_market_context_response(
@@ -1168,17 +1152,17 @@ def get_market_context(
     # (flash_limit, trade_date). See docs/superpowers/specs/2026-09-02
     # -market-context-and-market-stats-redesign-design.md §3.6.
     cache_key = make_market_context_cache_key(flash_limit, target_date)
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_market_context")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_market_context")
     if hit is not None:
-        return _render_agent("market-context", hit, format)
+        return _render_agent(render_market_context_as_md, hit, format)
 
     result = build_market_context_response(
         flash_limit=flash_limit,
         target_date=target_date,
         today_str=today_str,
     )
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("market-context", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_market_context_as_md, result, format)
 
 
 @router.post(
@@ -1270,7 +1254,7 @@ def post_stocks_batch_profile(
         results=results,
         summary=_batch_summary(len(payload.codes), n_ok, started),
     )
-    return _render_agent("stocks/batch-profile", resp, format)
+    return _render_agent(render_stocks_batch_profile_as_md, resp, format)
 
 
 @router.get(
@@ -1436,7 +1420,7 @@ def get_lead_stocks(
         warning=warning,
         summary=summary,
     )
-    return _render_agent("lead-stocks", result, format)
+    return _render_agent(render_lead_stocks_as_md, result, format)
 
 
 def _index_quote_from_unified(code: str, q) -> IndexQuote | None:
@@ -1732,28 +1716,7 @@ def post_boards_batch_profile(
         boards=boards,
         summary=_batch_summary(len(payload.codes), n_ok, started),
     )
-    return _render_agent("boards/batch-profile", result, format)
-
-
-def _stats_payload(agg: AggregateStats) -> dict:
-    """Flatten an AggregateStats dataclass into a plain dict.
-
-    ``asdict`` recursively converts the dataclass (including the nested
-    bucket list) into plain dicts, so the field mapping is driven by the
-    schema itself — adding a field only touches stats.py + schemas.py,
-    not this helper.
-    """
-    return asdict(agg)
-
-
-def _stock_stats_from_aggregate(agg: AggregateStats) -> "StockStats":
-    """AggregateStats → StockStats (no source field)."""
-    return StockStats(**_stats_payload(agg))
-
-
-def _board_stats_from_aggregate(agg: AggregateStats, source: str) -> "BoardStats":
-    """AggregateStats → BoardStats, carrying the serving source label."""
-    return BoardStats(**_stats_payload(agg), source=source)
+    return _render_agent(render_boards_batch_profile_as_md, result, format)
 
 
 def build_market_stats_response(
@@ -1902,7 +1865,7 @@ async def get_market_stats(
 
     A single upstream failure sets that block to ``null`` and surfaces
     the exception in ``errors[]``; the other blocks continue normally.
-    Cached 60s via ``get_quote_cache`` (one entry shared between json/md).
+    Cached 60s via ``QUOTE_CACHE`` (one entry shared between json/md).
 
     Spec: docs/superpowers/specs/2026-09-10-agent-market-stats-parallel-fanout-design.md
     """
@@ -1923,9 +1886,9 @@ async def get_market_stats(
     )
 
     cache_key = make_market_stats_cache_key(include_boards, include_pools, target_date)
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_market_stats")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_market_stats")
     if hit is not None:
-        return _render_agent("market-stats", hit, format)
+        return _render_agent(render_market_stats_as_md, hit, format)
 
     # Parallel fan-out — each block runs in its own asyncio.to_thread so
     # the sync upstream calls don't block the event loop. Mirrors the
@@ -1934,59 +1897,22 @@ async def get_market_stats(
     manager = get_manager()
     requested = 1 + (1 if include_boards else 0) + (1 if include_pools else 0)
 
-    async def _gather_stocks():
-        # The sync helper catches its own exceptions and returns
-        # (None, [err]) on failure. So the only way _gather_stocks sees
-        # an exception is a non-Exception BaseException (CancelledError,
-        # KeyboardInterrupt) — same accounting as the sync wrapper.
-        try:
-            block, errs = await asyncio.to_thread(_build_stocks_block, manager)
-            return block, errs, block is not None
-        except Exception as exc:
-            logger.warning(f"[agent/market-stats] stocks failed: {exc}", exc_info=True)
-            return (
-                None,
-                [MarketStatsErrorEntry(block="stocks", error=type(exc).__name__, message=str(exc))],
-                False,
-            )
-
-    async def _gather_boards():
-        if not include_boards:
+    async def _gather_block(label, build, *args, enabled=True):
+        if not enabled:
             return None, [], False
         try:
-            block, errs = await asyncio.to_thread(_build_boards_block, manager)
-            return block, errs, block is not None
+            block, errors = await asyncio.to_thread(build, manager, *args)
+            # The pools block counts as complete even with individual pool failures.
+            return block, errors, label == "pools" or block is not None
         except Exception as exc:
-            logger.warning(f"[agent/market-stats] boards failed: {exc}", exc_info=True)
-            return (
-                None,
-                [MarketStatsErrorEntry(block="boards", error=type(exc).__name__, message=str(exc))],
-                False,
-            )
-
-    async def _gather_pools():
-        if not include_pools:
-            return None, [], False
-        try:
-            block, errs = await asyncio.to_thread(_build_limit_pools_block, manager, target_date)
-            # Per-pool failures don't decrement ok — the block DID run
-            # (with partial data). Empty upstream results also count as
-            # success (caller distinguishes via inner [] vs null). Mirrors
-            # `build_market_stats_response`'s `ok += 1` accounting.
-            return block, errs, True
-        except Exception as exc:
-            # Reachable, not dead (2026-09-10 review): the final
-            # `MarketStatsLimitPools(zt=zt, dt=dt)` inside
-            # _build_limit_pools_block sits outside its per-pool try/except,
-            # so a payload that is not `list[dict] | None` escapes as a
-            # ValidationError. block='zt_pool' is the closest match in
-            # MarketStatsErrorEntry's Literal for "the pools block failed".
-            logger.warning(f"[agent/market-stats] pools failed: {exc}", exc_info=True)
+            logger.warning(f"[agent/market-stats] {label} failed: {exc}", exc_info=True)
+            # A pools assembly failure uses the existing zt_pool error label.
+            error_block = "zt_pool" if label == "pools" else label
             return (
                 None,
                 [
                     MarketStatsErrorEntry(
-                        block="zt_pool", error=type(exc).__name__, message=str(exc)
+                        block=error_block, error=type(exc).__name__, message=str(exc)
                     )
                 ],
                 False,
@@ -1995,12 +1921,12 @@ async def get_market_stats(
     (
         (stocks_block, stocks_errs, stocks_ok),
         (boards_block, boards_errs, boards_ok),
-        (
-            pools_block,
-            pools_errs,
-            pools_ok,
-        ),
-    ) = await asyncio.gather(_gather_stocks(), _gather_boards(), _gather_pools())
+        (pools_block, pools_errs, pools_ok),
+    ) = await asyncio.gather(
+        _gather_block("stocks", _build_stocks_block),
+        _gather_block("boards", _build_boards_block, enabled=include_boards),
+        _gather_block("pools", _build_limit_pools_block, target_date, enabled=include_pools),
+    )
 
     ok = int(stocks_ok) + int(boards_ok) + int(pools_ok)
     result = _assemble_market_stats_response(
@@ -2012,8 +1938,8 @@ async def get_market_stats(
         ok=ok,
         started=started,
     )
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("market-stats", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_market_stats_as_md, result, format)
 
 
 # ============================================================================
@@ -2904,35 +2830,11 @@ def render_lead_stocks_as_md(payload: LeadStocksResponse) -> str:
     return "\n".join(out)
 
 
-# Map route → MD template. Routes look this up in the handler.
-_MD_TEMPLATES: dict[str, Callable] = {
-    "boards/stock-overlap": render_boards_overlap_as_md,
-    "stocks/board-overlap": render_stocks_board_overlap_as_md,
-    "boards/filter-stocks": render_filter_stocks_as_md,
-    "indices/batch-profile": render_indices_batch_profile_as_md,
-    "market-context": render_market_context_as_md,
-    "stocks/batch-profile": render_stocks_batch_profile_as_md,
-    "market-stats": render_market_stats_as_md,
-    "market-recap": render_market_recap_as_md,
-    "boards/batch-profile": render_boards_batch_profile_as_md,
-    "lead-stocks": render_lead_stocks_as_md,
-}
-
-
-def _render_agent(route_key: str, payload, fmt: str):
-    """JSON-passthrough vs MD-dispatch for an agent endpoint.
-
-    ``fmt == "json"`` returns the Pydantic instance unchanged so FastAPI
-    applies the route's ``response_model``. ``fmt == "md"`` runs the
-    matching ``_MD_TEMPLATES`` entry through :func:`_render_markdown`
-    (with the JSON-fallback contract).
-
-    Returns a ``Response`` (MD branch) or the Pydantic instance (JSON branch).
-    The route annotates its return type as ``Response`` to express both.
-    """
+def _render_agent(template: Callable, payload, fmt: str):
+    """Pass JSON payloads to FastAPI and render Markdown with a JSON fallback."""
     if fmt != "md":
         return payload
-    return _render_markdown(payload, _MD_TEMPLATES[route_key])
+    return _render_markdown(payload, template)
 
 
 # ============================================================================
@@ -2998,9 +2900,9 @@ async def get_market_recap(
 
     # 2. top-level cache lookup
     cache_key = make_market_recap_cache_key(flash_limit, include_boards, include_pools)
-    hit = cached_lookup(get_quote_cache, cache_key, "agent_market_recap")
+    hit = cached_lookup(QUOTE_CACHE, cache_key, "agent_market_recap")
     if hit is not None:
-        return _render_agent("market-recap", hit, format)
+        return _render_agent(render_market_recap_as_md, hit, format)
 
     # 3. parallel fan-out via asyncio.gather (handler is async; sync helpers
     #    wrapped in asyncio.to_thread to avoid blocking the event loop)
@@ -3070,8 +2972,8 @@ async def get_market_recap(
         errors=errors,
         summary=_batch_summary(requested, ok, started),
     )
-    cached_store(get_quote_cache, cache_key, result)
-    return _render_agent("market-recap", result, format)
+    cached_store(QUOTE_CACHE, cache_key, result)
+    return _render_agent(render_market_recap_as_md, result, format)
 
 
 def _ctx_stub_null() -> MarketContextResponse:

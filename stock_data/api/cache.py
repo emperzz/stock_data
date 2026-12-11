@@ -6,6 +6,7 @@ Avoids repeated upstream API calls for identical requests within a short window.
 
 import logging
 import os
+from collections.abc import Callable
 
 from cachetools import TTLCache
 
@@ -37,12 +38,12 @@ _history_cache_d: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HISTORY_DAILY)
 _history_cache_w: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HISTORY_WEEKLY)
 _history_cache_m: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HISTORY_MONTHLY)
 
-_quote_cache: TTLCache = TTLCache(maxsize=1024, ttl=_TTL_QUOTE)
-_index_quote_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_INDEX_QUOTE)
+QUOTE_CACHE: TTLCache = TTLCache(maxsize=1024, ttl=_TTL_QUOTE)
+INDEX_QUOTE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_INDEX_QUOTE)
 _stock_intraday_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_INTRADAY)
 
 # /api/v1/stocks caches (Task 2 — see docs/superpowers/plans/2026-07-29-stocks-list-include-quote.md)
-_stock_list_cache: TTLCache = TTLCache(maxsize=64, ttl=300)  # metadata only
+STOCK_LIST_CACHE: TTLCache = TTLCache(maxsize=64, ttl=300)  # metadata only
 # TTL constants for uncached APIs
 _TTL_DRAGON_TIGER = int(os.getenv("CACHE_TTL_DRAGON_TIGER", "300"))
 _TTL_MARGIN = int(os.getenv("CACHE_TTL_MARGIN", "300"))
@@ -70,199 +71,42 @@ _TTL_BOARD_SURGES = int(
 _TTL_STOCK_FINANCIAL = int(os.getenv("CACHE_TTL_STOCK_FINANCIAL", "86400"))  # 财报表按季更新 (24h)
 
 # Cache instances
-_dragontiger_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DRAGON_TIGER)
-_margin_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_MARGIN)
+DRAGONTIGER_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DRAGON_TIGER)
+MARGIN_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_MARGIN)
 # 逐笔成交 (spec 2026-10-12). maxsize=64 is an OBJECT-cost cap (one slot is a
 # live Python list of ~4400 dicts ≈ 1MB, not the 350KB serialized size) —
 # only the today leg really needs the TTL (upstream refreshes ~60min; the
 # history leg's real cache is SQLite), so a few hot codes fill a few slots.
-_ticks_cache: TTLCache = TTLCache(maxsize=64, ttl=_TTL_STOCK_TICKS)
-_block_trade_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_BLOCK_TRADE)
-_holder_num_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HOLDER_NUM)
-_dividend_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DIVIDEND)
-_fund_flow_minute_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_FUND_FLOW)
-_fund_flow_daily_cache: TTLCache = TTLCache(maxsize=256, ttl=_TTL_FUND_FLOW)
-_hot_topics_cache: TTLCache = TTLCache(maxsize=128, ttl=_TTL_HOT_TOPICS)
-_north_flow_cache: TTLCache = TTLCache(maxsize=64, ttl=_TTL_NORTH_FLOW)
-_reports_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_REPORTS)
-_announcements_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_ANNOUNCEMENTS)
-_pools_cache: TTLCache = TTLCache(maxsize=128, ttl=_TTL_POOLS)
-_reasons_cache: TTLCache = TTLCache(maxsize=128, ttl=_TTL_POOLS)
-_financial_snapshot_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_FINANCIAL)
-_financial_history_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_FINANCIAL)
-_main_business_cache: TTLCache = TTLCache(maxsize=256, ttl=_TTL_STOCK_FINANCIAL)
-_stock_info_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_INFO)
-_news_search_cache: TTLCache = TTLCache(maxsize=256, ttl=_TTL_NEWS_SEARCH)
-_news_content_cache: TTLCache = TTLCache(maxsize=256, ttl=_TTL_NEWS_CONTENT)
-_news_flash_cache: TTLCache = TTLCache(maxsize=64, ttl=_TTL_NEWS_FLASH)
-_cls_feed_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_CLS_FEED)
-_board_news_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_BOARD_NEWS)
-_board_surges_cache: TTLCache = TTLCache(maxsize=256, ttl=_TTL_BOARD_SURGES)
+TICKS_CACHE: TTLCache = TTLCache(maxsize=64, ttl=_TTL_STOCK_TICKS)
+BLOCK_TRADE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_BLOCK_TRADE)
+HOLDER_NUM_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HOLDER_NUM)
+DIVIDEND_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_DIVIDEND)
+FUND_FLOW_MINUTE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_FUND_FLOW)
+FUND_FLOW_DAILY_CACHE: TTLCache = TTLCache(maxsize=256, ttl=_TTL_FUND_FLOW)
+HOT_TOPICS_CACHE: TTLCache = TTLCache(maxsize=128, ttl=_TTL_HOT_TOPICS)
+NORTH_FLOW_CACHE: TTLCache = TTLCache(maxsize=64, ttl=_TTL_NORTH_FLOW)
+REPORTS_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_REPORTS)
+ANNOUNCEMENTS_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_ANNOUNCEMENTS)
+POOLS_CACHE: TTLCache = TTLCache(maxsize=128, ttl=_TTL_POOLS)
+REASONS_CACHE: TTLCache = TTLCache(maxsize=128, ttl=_TTL_POOLS)
+FINANCIAL_SNAPSHOT_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_FINANCIAL)
+FINANCIAL_HISTORY_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_FINANCIAL)
+MAIN_BUSINESS_CACHE: TTLCache = TTLCache(maxsize=256, ttl=_TTL_STOCK_FINANCIAL)
+STOCK_INFO_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_INFO)
+NEWS_SEARCH_CACHE: TTLCache = TTLCache(maxsize=256, ttl=_TTL_NEWS_SEARCH)
+NEWS_CONTENT_CACHE: TTLCache = TTLCache(maxsize=256, ttl=_TTL_NEWS_CONTENT)
+NEWS_FLASH_CACHE: TTLCache = TTLCache(maxsize=64, ttl=_TTL_NEWS_FLASH)
+CLS_FEED_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_CLS_FEED)
+BOARD_NEWS_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_BOARD_NEWS)
+BOARD_SURGES_CACHE: TTLCache = TTLCache(maxsize=256, ttl=_TTL_BOARD_SURGES)
 
 # /stocks/{code}/boards live enrichment (THS quote envelope) — split out of
-# ``_quote_cache`` (2026-08-30) to keep true quote keys
+# ``QUOTE_CACHE`` (2026-08-30) to keep true quote keys
 # (``"<code>"`` / ``"idx_quote:000300"``) from being evicted by the high
-# fan-out of per-stock enrichment keys. Same 60s TTL as ``_quote_cache``
+# fan-out of per-stock enrichment keys. Same 60s TTL as ``QUOTE_CACHE``
 # — the enrichment TTL is bounded by THS upstream rate, not by data
 # freshness requirement.
-_stock_boards_quote_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_QUOTE)
-
-
-def get_quote_cache() -> TTLCache:
-    return _quote_cache
-
-
-def get_index_quote_cache() -> TTLCache:
-    return _index_quote_cache
-
-
-def get_stock_intraday_cache() -> TTLCache:
-    return _stock_intraday_cache
-
-
-def get_stock_list_cache() -> TTLCache:
-    """Return the cache for /api/v1/stocks metadata-only responses.
-
-    TTL 300s (5 min). Metadata changes slowly; this just dedupes dashboard
-    refreshes. Path A only (no quote, no sort).
-    """
-    return _stock_list_cache
-
-
-def get_history_cache(frequency: str) -> TTLCache:
-    """Return the cache instance matching the given frequency (d/w/m)."""
-    if frequency == "w":
-        return _history_cache_w
-    if frequency == "m":
-        return _history_cache_m
-    return _history_cache_d
-
-
-def get_dragontiger_cache() -> TTLCache:
-    return _dragontiger_cache
-
-
-def get_margin_cache() -> TTLCache:
-    return _margin_cache
-
-
-def get_block_trade_cache() -> TTLCache:
-    return _block_trade_cache
-
-
-def get_holder_num_cache() -> TTLCache:
-    return _holder_num_cache
-
-
-def get_dividend_cache() -> TTLCache:
-    return _dividend_cache
-
-
-def get_ticks_cache() -> TTLCache:
-    return _ticks_cache
-
-
-def get_financial_snapshot_cache() -> TTLCache:
-    """Cache for /stocks/{code}/financials (财报按季披露, 24h TTL)."""
-    return _financial_snapshot_cache
-
-
-def get_financial_history_cache() -> TTLCache:
-    """Cache for /stocks/{code}/financials/history."""
-    return _financial_history_cache
-
-
-def get_main_business_cache() -> TTLCache:
-    """Cache for /stocks/{code}/business-composition."""
-    return _main_business_cache
-
-
-def get_fund_flow_cache() -> TTLCache:
-    """Cache for minute-level fund flow (one entry per stock_code)."""
-    return _fund_flow_minute_cache
-
-
-def get_fund_flow_daily_cache() -> TTLCache:
-    """Cache for 120-day daily fund flow (one entry per stock_code)."""
-    return _fund_flow_daily_cache
-
-
-def get_hot_topics_cache() -> TTLCache:
-    return _hot_topics_cache
-
-
-def get_north_flow_cache() -> TTLCache:
-    return _north_flow_cache
-
-
-def get_reports_cache() -> TTLCache:
-    return _reports_cache
-
-
-def get_announcements_cache() -> TTLCache:
-    return _announcements_cache
-
-
-def get_pools_cache() -> TTLCache:
-    return _pools_cache
-
-
-def get_reasons_cache() -> TTLCache:
-    """In-process cache for ``GET /api/v1/zt-reasons`` (TTL mirrors pools)."""
-    return _reasons_cache
-
-
-def get_stock_info_cache() -> TTLCache:
-    return _stock_info_cache
-
-
-def get_news_search_cache() -> TTLCache:
-    return _news_search_cache
-
-
-def get_news_content_cache() -> TTLCache:
-    return _news_content_cache
-
-
-def get_news_flash_cache() -> TTLCache:
-    return _news_flash_cache
-
-
-def get_cls_feed_cache() -> TTLCache:
-    """Return the CLS feed (早报/复盘) cache instance (TTL 3600s by default)."""
-    return _cls_feed_cache
-
-
-def get_board_news_cache() -> TTLCache:
-    """Return the board news (THS F10 ``#news``) cache instance.
-
-    TTL default 1800s (30min) — boards news feed is fire-and-forget
-    (no historical archive), so a longer TTL than K-line is fine.
-    """
-    return _board_news_cache
-
-
-def get_board_surges_cache() -> TTLCache:
-    """Return the board surges (THS F10 ``#period``) cache instance.
-
-    TTL default 3600s (1h) — surges aggregate per-month, so a longer
-    TTL is safe (re-reading every day is plenty fresh).
-    """
-    return _board_surges_cache
-
-
-def get_stock_boards_quote_cache() -> TTLCache:
-    """Return the /stocks/{code}/boards live enrichment cache instance.
-
-    TTL 60s — matches ``_quote_cache`` (the project's general quote TTL)
-    and THS's per-IP rate envelope. The enrichment fan-out (one entry per
-    stock_code per minute) is bounded by the agent / dashboard polling
-    pattern; maxsize=512 covers ~500 polled stocks before LRU eviction.
-
-    Key shape: ``"stock_boards_quote:{stock_code}"`` — see
-    ``api/_helpers/stock_boards.py::fetch_stock_boards_quote_enrichment``.
-    """
-    return _stock_boards_quote_cache
+STOCK_BOARDS_QUOTE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_QUOTE)
 
 
 def make_board_news_cache_key(board_code: str, limit: int, **_) -> str:
@@ -465,15 +309,19 @@ def make_kline_cache_key(
 def get_kline_cache(frequency: str) -> TTLCache:
     """TTL split per spec §5.4. Minute -> 30s intraday TTL; daily+ -> history TTL."""
     if frequency in ("1", "5", "15", "30", "60"):
-        return get_stock_intraday_cache()
-    return get_history_cache(frequency)
+        return _stock_intraday_cache
+    if frequency == "w":
+        return _history_cache_w
+    if frequency == "m":
+        return _history_cache_m
+    return _history_cache_d
 
 
 def is_cache_enabled() -> bool:
     return _ENABLE_CACHE
 
 
-def cached_lookup(cache_fn, key: str, hit_label: str) -> object | None:
+def cached_lookup(cache: TTLCache, key: str, hit_label: str) -> object | None:
     """Read-side helper: return cached value if present, else None.
 
     Centralises the is_cache_enabled + cache-in + logger pattern that the route
@@ -482,26 +330,21 @@ def cached_lookup(cache_fn, key: str, hit_label: str) -> object | None:
     """
     if not _ENABLE_CACHE:
         return None
-    cache = cache_fn()
     if key in cache:
         logger.info(f"[APICache] {hit_label} hit: {key}")
         return cache[key]
     return None
 
 
-def cached_store(cache_fn, key: str, value: object) -> None:
-    """Write-side helper: store ``value`` at ``key`` in the cache returned by
-    ``cache_fn``. No-op when caching is disabled, so callers don't have to
-    wrap the call in ``is_cache_enabled()``.
-    """
+def cached_store(cache: TTLCache, key: str, value: object) -> None:
+    """Store a value in the cache when caching is enabled."""
     if not _ENABLE_CACHE:
         return
-    cache = cache_fn()
     cache[key] = value
 
 
 def cache_endpoint(
-    cache_fn,
+    cache: TTLCache | Callable[..., TTLCache],
     key_builder,
     hit_label: str,
 ):
@@ -520,11 +363,8 @@ def cache_endpoint(
     var (added 2026-07-16 per architecture-review §H2).
 
     Args:
-        cache_fn: ``(*args, **kwargs) -> TTLCache``. Both fixed-cache
-            endpoints (``cache_fn=lambda *a, **kw: get_quote_cache()``) and
-            per-frequency endpoints
-            (``cache_fn=lambda code, period, **kw: get_history_cache(_freq(period))``)
-            share the same signature.
+        cache: A fixed TTLCache, or a selector receiving the handler's args
+            for routes with per-frequency caches.
         key_builder: ``(*args, **kwargs) -> str``. The same args are forwarded.
             May raise :class:`fastapi.HTTPException` for invalid input (e.g.
             a 400 for an unknown indicator name) — the exception propagates
@@ -536,7 +376,7 @@ def cache_endpoint(
         @router.get('/path')
         @endpoint_meta(...)        # OUTER (above @map_errors / @cache_endpoint)
         @map_errors
-        @cache_endpoint(get_x_cache, make_x_key, 'label')
+        @cache_endpoint(X_CACHE, make_x_key, 'label')
         def handler(...): ...
 
     Note: ``@endpoint_meta`` is the outermost non-router decorator — the
@@ -551,13 +391,13 @@ def cache_endpoint(
         def wrapper(*args, **kwargs):
             if not _ENABLE_CACHE:
                 return func(*args, **kwargs)
-            cache = cache_fn(*args, **kwargs)
+            selected_cache = cache(*args, **kwargs) if callable(cache) else cache
             cache_key = key_builder(*args, **kwargs)
-            if cache_key in cache:
+            if cache_key in selected_cache:
                 logger.info(f"[APICache] {hit_label} hit: {cache_key}")
-                return cache[cache_key]
+                return selected_cache[cache_key]
             result = func(*args, **kwargs)
-            cache[cache_key] = result
+            selected_cache[cache_key] = result
             return result
 
         return wrapper
@@ -630,7 +470,7 @@ def make_market_stats_cache_key(
     All three knobs participate (post-2026-09-02): changing any of them
     produces a materially different response (different blocks
     populated / zt pool for a different date). 60s TTL via
-    get_quote_cache. ``include_pools`` and ``trade_date`` default for
+    QUOTE_CACHE. ``include_pools`` and ``trade_date`` default for
     Task-1 backwards compatibility; Task 2 will plumb them through
     the route handler.
     """
@@ -649,6 +489,6 @@ def make_market_recap_cache_key(
     no user-facing date param). All three knobs participate:
     changing any produces a materially different response
     (different context flash count, different stats blocks,
-    different pools). 60s TTL via get_quote_cache.
+    different pools). 60s TTL via QUOTE_CACHE.
     """
     return f"agent_market_recap:{flash_limit}:{include_boards}:{include_pools}"

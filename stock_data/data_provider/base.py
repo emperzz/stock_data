@@ -618,10 +618,6 @@ class BaseFetcher(ABC):
         """
         raise DataFetchError(f"{type(self).__name__} does not support all-market realtime quote")
 
-    def get_stock_name(self, stock_code: str) -> str | None:
-        """Get stock name. Override in subclass if supported."""
-        return None
-
     def get_all_stocks(self, market: str = "csi") -> list:
         """Get all available stocks for a market. Override in subclass if supported."""
         return []

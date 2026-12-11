@@ -2,7 +2,8 @@
 
 ## `build_membership_index`
 
-Builds `stock_board_membership` reverse index by walking all boards per source.
+Builds the `stock_board_membership` reverse index using each source's supported board types.
+For THS, the CLI reads the complete F10 member list for boards with a public platecode.
 
 ### Usage
 
@@ -13,7 +14,10 @@ python -m stock_data.tools.build_membership_index
 # Single source, faster iteration during dev
 python -m stock_data.tools.build_membership_index --source=zhitu
 
-# Single board_type within a source
+# Sweep index boards across sources that support that type
+python -m stock_data.tools.build_membership_index --type=index
+
+# Single board type within a source
 python -m stock_data.tools.build_membership_index --source=eastmoney --type=concept
 
 # Adjust rate limit (default 1.0-3.0s jitter)
@@ -31,7 +35,7 @@ python -m stock_data.tools.build_membership_index -v
 ### Notes
 
 - **Returns `list[BuildReport]`** — one report per source walked.
-- **Idempotent**: re-running upserts existing rows. `refreshed_at` is updated.
-- **Threading**: cross-source parallel — each source runs on its own worker thread (3 sources → 3 threads). Intra-source fetching is serial (one board at a time per source) because opening concurrent threads against the same upstream just hits its rate limit harder.
-- **SQLite**: each worker thread opens its own SQLite connection (WAL mode allows concurrent writers across sources; the connection's own mutex serializes within a thread).
+- Each successful write replaces that board's membership snapshot and updates `refreshed_at`.
+- Each source runs on its own worker thread. The worker fetches one board at a time.
+- The persistence layer provides each worker with a thread-local SQLite connection.
 - After first bootstrap, membership data is kept fresh by forward-path lazy fill (`/boards/{code}/stocks` calls upsert). Long-tail boards never queried require `?refresh=true` or this CLI.

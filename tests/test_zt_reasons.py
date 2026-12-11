@@ -16,12 +16,12 @@ from stock_data.api.routes import reset_manager
 
 @pytest.fixture(autouse=True)
 def reset_before_test():
-    from stock_data.api.cache import get_reasons_cache
+    from stock_data.api.cache import REASONS_CACHE
 
     reset_manager()
-    get_reasons_cache().clear()
+    REASONS_CACHE.clear()
     yield
-    get_reasons_cache().clear()
+    REASONS_CACHE.clear()
 
 
 _MANAGER_GET_REASONS = "stock_data.data_provider.manager.DataFetcherManager.get_zt_reasons"

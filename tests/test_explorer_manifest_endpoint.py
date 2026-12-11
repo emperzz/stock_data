@@ -263,16 +263,11 @@ class TestManifestFetchersField:
         ("only registered fetchers show up") which silently hid Zhitu from
         the explorer when its token wasn't set.
         """
-        # Hermetic: simulate the "no token" scenario regardless of the
-        # developer's local .env. ZhituFetcher was already instantiated
-        # with the real ZHITU_TOKEN at app startup; patching os.getenv
-        # here is too late. Instead, locate the registered instance and
-        # blank its _token (ZhituFetcher.is_available() reads bool(_token)).
-        with TestClient(app) as _client:
-            _client.get("/control/server/status")  # trigger lifespan
-            _registered = _client.app.state.manager.get_fetcher("ZhituFetcher")
-            if _registered is not None:
-                monkeypatch.setattr(_registered, "_token", "")
+        from stock_data.api.routes import helpers
+
+        monkeypatch.setenv("ZHITU_ENABLED", "true")
+        monkeypatch.setenv("ZHITU_TOKEN", "")
+        monkeypatch.setattr(helpers, "_manager", None)
         m = self._manifest()
         ep = self._endpoint(m, "GET", "/stocks/{code}/info")
         zhitu = next((f for f in ep["fetchers"] if f["name"] == "ZhituFetcher"), None)

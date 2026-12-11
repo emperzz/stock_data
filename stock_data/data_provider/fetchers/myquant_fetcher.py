@@ -47,7 +47,7 @@ import os
 # ``setdefault`` preserves operator overrides set via the shell env.
 os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
-from datetime import datetime  # used in get_trade_calendar, get_index_intraday, get_intraday_data
+from datetime import datetime
 
 import pandas as pd
 
@@ -117,14 +117,6 @@ ADJUST_POST = 2  # 后复权
 # Frequency mapping: server "d/5/15/30/60" → myquant "1d/300s/900s/1800s/3600s"
 _FREQ_MAP: dict[str, str] = {
     "d": "1d",
-    "5": "300s",
-    "15": "900s",
-    "30": "1800s",
-    "60": "3600s",
-}
-
-# Intraday mapping (used by both get_index_intraday and get_intraday_data)
-_INTRADAY_FREQ_MAP: dict[str, str] = {
     "5": "300s",
     "15": "900s",
     "30": "1800s",
@@ -440,57 +432,6 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
             )
             return []
 
-    def get_intraday_data(
-        self, stock_code: str, period: str = "5", adjust: str = ""
-    ) -> pd.DataFrame | None:
-        """Get intraday minute-level data for a CSI stock via myquant.
-
-        Fetches the most recent trading day (myquant 18:00 wash rule applies
-        for same-day data; for older dates the result is also fine).
-        Supports 5/15/30/60; ``1min`` is intentionally rejected because
-        myquant's public tier does not expose 1s-resolution.
-
-        Args:
-            stock_code: 6-digit A-share code (e.g., "600519", "000002")
-            period: Minute period - "5", "15", "30", "60"
-            adjust: Unified adjust ("", "qfq", "hfq") — mapped to myquant int
-
-        Returns:
-            DataFrame with columns: time, open, high, low, close, volume, amount
-            or None if unavailable.
-        """
-        if not self.is_available():
-            return None
-        if period not in _INTRADAY_FREQ_MAP:
-            raise DataFetchError(
-                f"MyquantFetcher intraday does not support period={period!r} "
-                f"(supported: {sorted(_INTRADAY_FREQ_MAP.keys())})"
-            )
-        try:
-            from gm.api import history  # type: ignore
-
-            symbol = self._convert_code(stock_code)
-            today = datetime.now().strftime("%Y-%m-%d")
-            df = history(
-                symbol=symbol,
-                frequency=_INTRADAY_FREQ_MAP[period],
-                start_time=today,
-                end_time=today,
-                adjust=self._map_adjust(adjust or ""),
-                df=True,
-            )
-            if df is None or df.empty:
-                return None
-            return self._normalize_intraday_df(df)
-        except DataFetchError:
-            raise
-        except Exception:
-            logger.warning(
-                f"[MyquantFetcher] get_intraday_data failed for {stock_code}",
-                exc_info=True,
-            )
-            return None
-
     def get_index_historical(
         self,
         index_code: str,
@@ -549,46 +490,6 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
             )
             raise DataFetchError(f"MyquantFetcher index fetch failed for {index_code}: {e}") from e
 
-    def get_index_intraday(self, index_code: str, period: str = "5") -> pd.DataFrame | None:
-        """Get intraday minute-level data for a CSI index via myquant.
-
-        Fetches the most recent trading day (myquant 18:00 wash rule applies
-        for same-day data; for older dates the result is also fine).
-        """
-        if not self.is_available():
-            return None
-        if period not in _INTRADAY_FREQ_MAP:
-            raise DataFetchError(
-                f"MyquantFetcher index intraday does not support period={period!r} "
-                f"(supported: {sorted(_INTRADAY_FREQ_MAP.keys())})"
-            )
-        try:
-            symbol = to_myquant_index_format(index_code)
-        except ValueError as e:
-            raise DataFetchError(f"Myquant does not support {index_code}: {e}") from e
-        try:
-            from gm.api import history  # type: ignore
-
-            today = datetime.now().strftime("%Y-%m-%d")
-            df = history(
-                symbol=symbol,
-                frequency=_INTRADAY_FREQ_MAP[period],
-                start_time=today,
-                end_time=today,
-                df=True,
-            )
-            if df is None or df.empty:
-                return None
-            return self._normalize_intraday_df(df)
-        except DataFetchError:
-            raise
-        except Exception:
-            logger.warning(
-                f"[MyquantFetcher] get_index_intraday failed for {index_code}",
-                exc_info=True,
-            )
-            return None
-
     def _normalize_index_df(self, df: pd.DataFrame) -> pd.DataFrame:
         """Normalize myquant daily-index history to STANDARD_COLUMNS.
 
@@ -615,33 +516,6 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
             if col in df.columns:
                 df = df.drop(columns=[col])
         return df
-
-    def _normalize_intraday_df(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Normalize myquant intraday (stock or index) to time/o/h/l/c/v/a schema.
-
-        Used by both :meth:`get_intraday_data` (stocks) and
-        :meth:`get_index_intraday` (indices) — the upstream ``gm.api.history``
-        returns the same shape for both, so a single normalizer suffices.
-        """
-        df = df.copy()
-        if "bob" in df.columns:
-            df = df.rename(columns={"bob": "time"})
-        elif "eob" in df.columns:
-            df = df.rename(columns={"eob": "time"})
-        # Coerce to HH:MM:SS strings iff the time column is datetime-typed.
-        if "time" in df.columns and pd.api.types.is_datetime64_any_dtype(df["time"]):
-            df["time"] = df["time"].dt.strftime("%H:%M:%S")
-        for col in ("open", "high", "low", "close", "amount"):
-            if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors="coerce")
-        if "volume" in df.columns:
-            df["volume"] = pd.to_numeric(df["volume"], errors="coerce").astype("Int64")
-        keep = [
-            c
-            for c in ("time", "open", "high", "low", "close", "volume", "amount")
-            if c in df.columns
-        ]
-        return df[keep]
 
     def get_stock_info(self, stock_code: str) -> dict | None:
         """公司画像 (Myquant free tier) — 复用 get_symbols 加 symbols= 单只过滤.

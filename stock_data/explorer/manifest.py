@@ -41,28 +41,6 @@ _ZHITU_STOCK_KLINE_METHOD = "get_intraday_data"
 MANIFEST_VERSION = "1.2"
 
 
-def _lookup_registry(endpoint: Any) -> EndpointMeta | None:
-    """Find the :class:`EndpointMeta` registered for ``endpoint``.
-
-    ``REGISTRY`` keys on the original function (the innermost function after
-    ``@endpoint_meta``). With the routes-package refactor, layers like
-    ``@cache_endpoint`` and ``@map_errors`` sit between ``@endpoint_meta``
-    and ``@router.get``; ``functools.wraps`` sets ``__wrapped__`` so we can
-    walk the chain to find the registered function.
-
-    Returns ``None`` when nothing in the chain (or any cycle) resolves to a
-    registry entry — callers treat that as "no @endpoint_meta, skip".
-    """
-    seen: set = set()
-    func = endpoint
-    while func is not None and func not in seen:
-        if func in REGISTRY:
-            return REGISTRY[func]
-        seen.add(func)
-        func = getattr(func, "__wrapped__", None)
-    return None
-
-
 def build_manifest(app: FastAPI) -> dict[str, Any]:
     """返回 {
         meta: { version, generated_at, server_version, capabilities: {...} },
@@ -89,7 +67,7 @@ def build_manifest(app: FastAPI) -> dict[str, Any]:
             continue
         if not route.tags or any(t in _INTERNAL_TAGS for t in route.tags):
             continue
-        meta = _lookup_registry(route.endpoint)
+        meta = REGISTRY.get(route.endpoint)
         if meta is None:
             logger.warning(
                 f"[manifest] route {list(route.methods)[0]} {route.path} "
@@ -302,38 +280,14 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
             for cls in _classes_declaring_capability(cap)
             if cls.name not in registered and cls not in registered_classes
         )
-        # Endpoint-level override (e.g. `@endpoint_meta(fetcher_method=...)`)
-        # wins for every fetcher on this endpoint — it's the strongest
-        # signal. Only when it's NOT set do we look at per-fetcher
-        # overrides (one-off cases like Zhitu's intraday, where one
-        # outlier fetcher implements a capability via a different
-        # method name than the rest of the failover chain).
         for fetcher_name, fetcher_cls, instance in candidates:
-            if override is not None:
-                # Endpoint-level override applies uniformly — skip the
-                # per-fetcher resolver entirely.
-                effective_method = method_name
-            else:
-                # Per-fetcher method override: when the capability's
-                # default method name doesn't match what this particular
-                # fetcher actually implements (e.g. Zhitu's minutes live
-                # in `get_intraday_data`, not the default
-                # `get_kline_data`), swap to the per-fetcher mapping.
-                # Falls back to the loop-level `method_name` (which is
-                # the capability default) when no override exists.
-                # `method_name` stays the loop-level default;
-                # `effective_method` is per-iteration so the override
-                # doesn't leak to the next fetcher.
-                effective_method = (
-                    _ZHITU_STOCK_KLINE_METHOD
-                    if (cap == DataCapability.STOCK_KLINE and fetcher_name == "ZhituFetcher")
-                    else method_name
-                )
-                if effective_method is None:
-                    # Capability has no default mapping and no per-fetcher
-                    # override — leave the row off this endpoint (matches
-                    # the pre-override behavior).
-                    continue
+            effective_method = method_name
+            if (
+                override is None
+                and cap == DataCapability.STOCK_KLINE
+                and fetcher_name == "ZhituFetcher"
+            ):
+                effective_method = _ZHITU_STOCK_KLINE_METHOD
 
             if (
                 effective_method == "get_realtime_quotes"

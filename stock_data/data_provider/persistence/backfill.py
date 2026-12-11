@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -31,7 +30,6 @@ from .board import (
     update_cached_boards,
     upsert_membership_bulk,
 )
-from .db import get_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -151,109 +149,97 @@ def run_ths_board_backfill(
 
     # ── Phase 2: stock_board_membership ──────────────────────────────
     t1 = time.time()
-    self_conn = sqlite3.connect(str(get_db_path()), timeout=30)
-    try:
-        try:
-            self_conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc):
-                raise
-            logger.debug("[Startup/Backfill] WAL pragma busy: %r", exc)
+    total_p2 = len(boards_merged)
+    for idx, board in enumerate(boards_merged):
+        # Cooperative cancel: checked between boards. asyncio.to_thread
+        # runs sync code in a worker thread; Task.cancel() cannot
+        # interrupt it. The shutdown hook sets cancel_event to signal
+        # early exit so the worker stops before its current iteration
+        # finishes.
+        if cancel_event is not None and cancel_event.is_set():
+            logger.info(
+                "[Startup/Backfill] phase 2 cancelled at board %d/%d (cooperative)",
+                idx,
+                total_p2,
+            )
+            break
 
-        total_p2 = len(boards_merged)
-        for idx, board in enumerate(boards_merged):
-            # Cooperative cancel: checked between boards. asyncio.to_thread
-            # runs sync code in a worker thread; Task.cancel() cannot
-            # interrupt it. The shutdown hook sets cancel_event to signal
-            # early exit so the worker stops before its current iteration
-            # finishes.
-            if cancel_event is not None and cancel_event.is_set():
-                logger.info(
-                    "[Startup/Backfill] phase 2 cancelled at board %d/%d (cooperative)",
-                    idx,
-                    total_p2,
+        board_code = board.get("board_code")
+        if not board_code:
+            logger.debug(
+                "[Startup/Backfill] skipping board %r (no board_code)",
+                board.get("name"),
+            )
+            continue
+
+        try:
+            # Single THS leg: the F10 page carries the full membership
+            # with no 50-row cap, and it is addressed by the public
+            # platecode (no cid translation). Pre-split this called
+            # fetch_board_stocks_with_zzshare_fallback, which for
+            # include_quote=False preferred ZZSHARE and then wrote the
+            # result under source='ths' — the mislabelling at spec §1.4.
+            rows, _source_label = manager.get_board_stocks_full(
+                board_code=board_code,
+                source="ths",
+                board_type=board.get("board_type"),
+            )
+        except Exception as e:
+            report.phase2.errors += 1
+            report.phase2.consecutive_errors += 1
+            if len(report.phase2.error_samples) < 20:
+                report.phase2.error_samples.append(f"{board_code}: {type(e).__name__}: {e}")
+            logger.warning(
+                "[Startup/Backfill] phase 2 board %s failed: %s",
+                board_code,
+                e,
+            )
+            # Short-circuit on sustained outage — the upstream is down,
+            # no point burning the remaining startup window sleeping
+            # between failed calls.
+            if report.phase2.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                logger.error(
+                    "[Startup/Backfill] aborting phase 2: %d consecutive "
+                    "errors (upstream appears down). Skipping remaining "
+                    "%d boards.",
+                    report.phase2.consecutive_errors,
+                    total_p2 - (idx + 1),
                 )
                 break
-
-            board_code = board.get("board_code")
-            if not board_code:
-                logger.debug(
-                    "[Startup/Backfill] skipping board %r (no board_code)",
-                    board.get("name"),
-                )
-                continue
-
-            try:
-                # Single THS leg: the F10 page carries the full membership
-                # with no 50-row cap, and it is addressed by the public
-                # platecode (no cid translation). Pre-split this called
-                # fetch_board_stocks_with_zzshare_fallback, which for
-                # include_quote=False preferred ZZSHARE and then wrote the
-                # result under source='ths' — the mislabelling at spec §1.4.
-                rows, _source_label = manager.get_board_stocks_full(
-                    board_code=board_code,
+            # No sleep on error path — failed fetches don't deserve the
+            # full rate-limit wait. The next iteration will retry.
+        else:
+            if rows:
+                upsert_membership_bulk(
                     source="ths",
-                    board_type=board.get("board_type"),
+                    stocks=rows,
+                    board_code=board_code,
+                    board_name=board.get("name", ""),
+                    board_type=board.get("board_type", ""),
+                    subtype=board.get("subtype") or "",
                 )
-            except Exception as e:
-                report.phase2.errors += 1
-                report.phase2.consecutive_errors += 1
-                if len(report.phase2.error_samples) < 20:
-                    report.phase2.error_samples.append(f"{board_code}: {type(e).__name__}: {e}")
-                logger.warning(
-                    "[Startup/Backfill] phase 2 board %s failed: %s",
-                    board_code,
-                    e,
-                )
-                # Short-circuit on sustained outage — the upstream is down,
-                # no point burning the remaining startup window sleeping
-                # between failed calls.
-                if report.phase2.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
-                    logger.error(
-                        "[Startup/Backfill] aborting phase 2: %d consecutive "
-                        "errors (upstream appears down). Skipping remaining "
-                        "%d boards.",
-                        report.phase2.consecutive_errors,
-                        total_p2 - (idx + 1),
-                    )
-                    break
-                # No sleep on error path — failed fetches don't deserve the
-                # full rate-limit wait. The next iteration will retry.
-            else:
-                if rows:
-                    upsert_membership_bulk(
-                        source="ths",
-                        stocks=rows,
-                        board_code=board_code,
-                        board_name=board.get("name", ""),
-                        board_type=board.get("board_type", ""),
-                        subtype=board.get("subtype") or "",
-                        conn=self_conn,
-                    )
-                    report.phase2.success += 1
-                    report.phase2_boards_committed += 1
-                # Reset consecutive-error counter on any successful response
-                # (including empty — at least the upstream responded).
-                report.phase2.consecutive_errors = 0
-                # Jitter, not a fixed delay: [floor, 2×floor). `0.0` stays a
-                # no-op (uniform(0, 0) == 0), so every
-                # `inter_call_sleep_s=0.0` test call site is unaffected.
-                time.sleep(random.uniform(inter_call_sleep_s, inter_call_sleep_s * 2))
+                report.phase2.success += 1
+                report.phase2_boards_committed += 1
+            # Reset consecutive-error counter on any successful response
+            # (including empty — at least the upstream responded).
+            report.phase2.consecutive_errors = 0
+            # Jitter, not a fixed delay: [floor, 2×floor). `0.0` stays a
+            # no-op (uniform(0, 0) == 0), so every
+            # `inter_call_sleep_s=0.0` test call site is unaffected.
+            time.sleep(random.uniform(inter_call_sleep_s, inter_call_sleep_s * 2))
 
-            # Progress every 50 boards
-            done = idx + 1
-            if done % 50 == 0 and on_progress:
-                on_progress("ths", done, total_p2)
-            if done % 50 == 0:
-                logger.info(
-                    "[Startup/Backfill] phase 2 progress=%d/%d errors=%d elapsed=%.0fs",
-                    done,
-                    total_p2,
-                    report.phase2.errors,
-                    time.time() - t1,
-                )
-    finally:
-        self_conn.close()
+        # Progress every 50 boards
+        done = idx + 1
+        if done % 50 == 0 and on_progress:
+            on_progress("ths", done, total_p2)
+        if done % 50 == 0:
+            logger.info(
+                "[Startup/Backfill] phase 2 progress=%d/%d errors=%d elapsed=%.0fs",
+                done,
+                total_p2,
+                report.phase2.errors,
+                time.time() - t1,
+            )
 
     report.phase2.duration_s = time.time() - t1
     logger.info(

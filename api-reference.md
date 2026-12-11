@@ -1938,7 +1938,7 @@ GET /api/v1/news/market-recap?date=2026-07-14
 - `source` is the fetcher slug (`"cls"`); capability-routed failover means a
   future second provider (e.g. EastMoney) joining the chain will surface
   its slug here.
-- Cached in-process for 3600s (`get_cls_feed_cache()`).
+- Cached in-process for 3600s (`CLS_FEED_CACHE`).
 
 **Errors:**
 - `400 Invalid date` — bad format / future date / older than 28 days.
@@ -1980,7 +1980,7 @@ summarize" is folded into one request. Ten endpoints ship in v1:
   on a single code is recorded in the response `errors[]` array; the
   remaining items still complete. The route never aborts the whole
   response on a single failure.
-- **60s in-memory cache.** Cached under the existing `get_quote_cache`
+- **60s in-memory cache.** Cached under the existing `QUOTE_CACHE`
   (reused as a generic 60s TTLCache slot for agent results). The
   `filter-stocks` cache key also includes `limit`, because `limit` is
   forwarded to upstream `get_board_stocks(..., top_n=limit)`. The
@@ -2305,7 +2305,7 @@ GET /api/v1/agent/indices/batch-profile?codes=000001,000300&frequency=d&days=120
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `codes` | string | `000001,399001,399006` | Comma-separated CSI index codes (1-5). Empty = the 3 core indices (上证 / 深证 / 创业板). > 5 → 422. |
-| `frequency` | string | `d` | One of `d/w/m/1m/5m/15m/30m/60m`. Single-valued per call — long + short frames = two calls (the fetcher-level `get_history_cache` per-frequency TTL handles back-to-back same-`frequency` overlap). |
+| `frequency` | string | `d` | One of `d/w/m/1m/5m/15m/30m/60m`. Single-valued per call — long + short frames = two calls. |
 | `days` | int | per-frequency default | Calendar days. Per-frequency min/max enforced server-side (table below); out-of-range → 422. |
 | `format` | string | `json` | `json` (default) or `md` — see [`?format=json|md` projection](#agent-batch-api). |
 
@@ -2417,10 +2417,8 @@ use the requested `days` window.
 - `422 invalid_request` — unknown `frequency`; `codes` > 5; `days`
   outside the per-frequency range.
 
-**No composite cache layer** (post-2026-08-28 removal). The endpoint
-relies on the fetcher-level `get_quote_cache` (realtime) +
-`get_history_cache` (per-frequency K-line) TTLs for repeated-request
-absorption. Manager is invoked on every call.
+**Caching.** Every request invokes the data provider manager for each
+index and builds the batch response from those results.
 
 ---
 
@@ -2616,7 +2614,7 @@ flattening.
 **Cache:** `make_market_recap_cache_key(flash_limit, include_boards, include_pools)`
 → `agent_market_recap:<flash_limit>:<include_boards>:<include_pools>`.
 3 segments (no `trade_date` — server-resolved, identical for every
-caller at a given moment). Shared 60s TTL via `get_quote_cache`
+caller at a given moment). Shared 60s TTL via `QUOTE_CACHE`
 (format-agnostic — JSON and MD share one entry; `_render_agent` formats
 on the way out). Inner `market-context` and `market-stats` builders
 keep their own existing cache keys
@@ -2667,7 +2665,7 @@ Content-Type: application/json
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `codes` | string[] | yes | 1-5 stock codes (bare 6-digit A-share). The 5-code cap matches the stock-picking funnel. |
-| `frequency` | string | no (default `d`) | One of `d/w/m/1m/5m/15m/30m/60m`. Single-valued per call — long + short frames = two calls (the fetcher-level `get_history_cache` per-frequency TTL handles back-to-back same-`frequency` overlap). |
+| `frequency` | string | no (default `d`) | One of `d/w/m/1m/5m/15m/30m/60m`. Single-valued per call — long + short frames = two calls. |
 | `days` | int | no (per-frequency default) | Calendar days. Per-frequency min/max enforced server-side (same table as the indices variant above); out-of-range → 422. |
 
 **Response (200):**
@@ -2784,10 +2782,8 @@ the manager so that codes like `000001` (which is also a CSI index) route
 to `STOCK_KLINE`, not `INDEX_KLINE`, and `adjust="qfq"`. Pinned by
 `test_passes_adjust_qfq_and_converts_minute_freq_for_manager`.
 
-**No composite cache layer** (post-2026-08-28 removal). The endpoint
-relies on the fetcher-level `get_quote_cache` + `get_history_cache` +
-`get_stock_info_cache` TTLs for repeated-request absorption. Manager is
-called for every aspect of every code on every request.
+**Caching.** Every request invokes the data provider manager for the
+requested aspects of each stock and builds the batch response from those results.
 
 **Errors:**
 
@@ -2871,11 +2867,8 @@ would raise `ValueError` → 400 on every minute-frequency request. This is
 the inverse of `?adjust=qfq` on `/stocks/{code}/kline`, where the public
 string is also passed through.
 
-**Caching: NO composite cache layer** (unified with stocks / indices
-batch-profile as of 2026-08-28). The fetcher-level `get_quote_cache` +
-`get_history_cache` already cover N+1 fan-out; a composite cache would
-only add a stale-risk window on intraday data. Manager is invoked on
-every call.
+**Caching.** Every request reads board data through the board
+persistence helpers and the data provider manager.
 
 **Errors:**
 
@@ -3179,16 +3172,8 @@ inside the route — there is **no JSON-fallback / `X-MD-Render-Error`
 header contract**: a template failure surfaces as a 500. The MD body
 contains the same fields as the JSON response, no data is dropped.
 
-**No agent-level composite cache (deliberate deviation).** Unlike the
-other 6 endpoints, this one does **not** use the 60s `get_quote_cache`
-slot. Reasoning: each `manager.get_kline_data` / `manager.get_board_history`
-call is independently memoized by the fetcher-level TTLCache (60+ s for
-K-line per `CACHE_TTL_STOCK_KLINE`), and a 2-10 asset fan-out is sub-1 s
-on the warm path. Adding a composite cache would re-do work the inner
-TTLs already paid. If cold-path latency becomes a complaint, add
-`make_correlation_matrix_cache_key` to `api/cache.py` and wrap the
-handler with `cached_lookup` / `cached_store` — a 4-line patch with a
-60 s TTL choice.
+**Caching.** Every request calculates the correlation matrix from the
+requested series fetched through the data provider manager.
 
 **Per-item error isolation:** each fetch is wrapped in
 `try/except (DataFetchError, ValueError, KeyError, AttributeError,
@@ -3433,7 +3418,7 @@ The MD projection renders the same fields in an 8-column table
 call site (`stock_board_cache.get_board_list`, one THS call);
 top movers are pure in-memory sort over the rows already in cache.
 `make_market_stats_cache_key` signature and value are unchanged;
-60s TTL via `get_quote_cache` covers the new fields automatically.
+60s TTL via `QUOTE_CACHE` covers the new fields automatically.
 
 **Error isolation matrix** (per `block` field of `errors[]`):
 
@@ -3465,11 +3450,10 @@ must not hit yesterday's pool snapshot.
 - ±∞ boundary buckets (`(-∞, -12%]` / `(+12%, +∞)` for stocks;
   `(-∞, -3%]` / `(+3%, +∞)` for boards) use `None` for the unbounded side.
 
-**Cache:** `make_market_stats_cache_key(include_boards)` →
-`"agent_market_stats:{True|False}"`. Shared 60s TTL via `get_quote_cache`
-(JSON and MD share one entry — `_render_agent` only formats on the way
-out). Failures are cached too, so a downed upstream doesn't get hammered
-within the 60s window.
+**Caching.** The cache key includes `include_boards`, `include_pools`
+and the resolved trading date. JSON and Markdown share one entry in
+`QUOTE_CACHE` with a default TTL of 60 seconds. Cached responses can
+include per-block errors.
 
 **Error isolation matrix** (all return `200`; partial data is signaled by `null` blocks + `errors[]`):
 

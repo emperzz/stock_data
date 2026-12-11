@@ -1,6 +1,6 @@
 """Volume unit unification per spec §3.4 — all fetchers return shares (股).
 
-Akshare upstream returns lots (手 = 100 shares). KLineData/IntradayData
+Akshare upstream returns lots (手 = 100 shares). The KLineData
 schema declares volume_unit: Literal['share'] as an invariant. AkshareFetcher
 _normalize_data must *100 to convert lots → shares.
 """
@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from stock_data.api.schemas import IntradayData, KLineData
+from stock_data.api.schemas import KLineData
 from stock_data.data_provider.fetchers.akshare.fetcher import AkshareFetcher
 
 # ============================================================================
@@ -19,26 +19,12 @@ from stock_data.data_provider.fetchers.akshare.fetcher import AkshareFetcher
 
 
 class TestSchemaInvariant:
-    """KLineData and IntradayData declare volume_unit: Literal['share']."""
+    """KLineData declares volume_unit: Literal['share']."""
 
     def test_kline_data_default_volume_unit_is_share(self):
         """KLineData().volume_unit defaults to 'share' (always present)."""
         row = KLineData(
             date="2026-06-29",
-            open=10.0,
-            high=12.0,
-            low=9.0,
-            close=11.0,
-            volume=50_000,
-        )
-        assert row.volume_unit == "share"
-        out = row.model_dump()
-        assert out["volume_unit"] == "share"
-
-    def test_intraday_data_default_volume_unit_is_share(self):
-        """IntradayData().volume_unit defaults to 'share' (always present)."""
-        row = IntradayData(
-            time="10:00:00",
             open=10.0,
             high=12.0,
             low=9.0,
@@ -60,19 +46,6 @@ class TestSchemaInvariant:
                 close=11.0,
                 volume=50_000,
                 volume_unit="lot",  # INVALID — not in Literal['share']
-            )
-
-    def test_intraday_data_volume_unit_must_be_share(self):
-        """Setting volume_unit to 'lot' is rejected by Literal type."""
-        with pytest.raises(ValidationError):
-            IntradayData(
-                time="10:00:00",
-                open=10.0,
-                high=12.0,
-                low=9.0,
-                close=11.0,
-                volume=50_000,
-                volume_unit="lot",  # INVALID
             )
 
     def test_kline_data_model_serializer_emits_volume_unit(self):
@@ -166,30 +139,3 @@ class TestAkshareKlineVolumeMultiplication:
             f"volume should be integer-typed, got {v!r} (type {type(v).__name__})"
         )
         assert int(v) == 700
-
-
-class TestAkshareIntradayVolumeMultiplication:
-    """akshare/index_norm.normalize_intraday_df multiplies volume by 100."""
-
-    def test_intraday_volume_is_multiplied_by_100(self):
-        """Intraday normalize: 12345 手 → 1234500 shares."""
-        from stock_data.data_provider.fetchers.akshare.index_norm import (
-            normalize_intraday_df,
-        )
-
-        raw_df = pd.DataFrame(
-            {
-                "时间": ["2026-06-29 10:00:00", "2026-06-29 10:05:00"],
-                "开盘": [10.0, 10.1],
-                "收盘": [10.1, 10.2],
-                "最高": [10.2, 10.3],
-                "最低": [9.9, 10.0],
-                "成交量": [12_345, 9],
-                "成交额": [12345.0, 2345.0],
-            }
-        )
-        out = normalize_intraday_df(raw_df)
-        volumes = out["volume"].tolist()
-        assert volumes == [1_234_500, 900], (
-            f"Expected [1234500, 900] (intraday 手 * 100 = shares), got {volumes}"
-        )

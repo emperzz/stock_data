@@ -55,9 +55,9 @@ def test_morning_briefing_success(client, sample_article, monkeypatch):
     from stock_data.api.routes import cls as cls_routes
 
     monkeypatch.setattr(cls_routes, "get_manager", lambda: mock_mgr)
-    from stock_data.api.cache import get_cls_feed_cache
+    from stock_data.api.cache import CLS_FEED_CACHE
 
-    get_cls_feed_cache().clear()
+    CLS_FEED_CACHE.clear()
     r = client.get(f"/api/v1/news/morning-briefing?date={VALID_DATE}")
     assert r.status_code == 200
     body = r.json()
@@ -99,9 +99,9 @@ def test_morning_briefing_not_found(client, monkeypatch):
     from stock_data.api.routes import cls as cls_routes
 
     monkeypatch.setattr(cls_routes, "get_manager", lambda: mock_mgr)
-    from stock_data.api.cache import get_cls_feed_cache
+    from stock_data.api.cache import CLS_FEED_CACHE
 
-    get_cls_feed_cache().clear()
+    CLS_FEED_CACHE.clear()
     r = client.get(f"/api/v1/news/morning-briefing?date={VALID_DATE}")
     assert r.status_code == 404
 
@@ -121,9 +121,9 @@ def test_morning_briefing_all_fetchers_raised(client, monkeypatch):
     from stock_data.api.routes import cls as cls_routes
 
     monkeypatch.setattr(cls_routes, "get_manager", lambda: mock_mgr)
-    from stock_data.api.cache import get_cls_feed_cache
+    from stock_data.api.cache import CLS_FEED_CACHE
 
-    get_cls_feed_cache().clear()
+    CLS_FEED_CACHE.clear()
     r = client.get(f"/api/v1/news/morning-briefing?date={VALID_DATE}")
     assert r.status_code == 503
 
@@ -135,9 +135,9 @@ def test_market_recap_success(client, sample_article, monkeypatch):
     from stock_data.api.routes import cls as cls_routes
 
     monkeypatch.setattr(cls_routes, "get_manager", lambda: mock_mgr)
-    from stock_data.api.cache import get_cls_feed_cache
+    from stock_data.api.cache import CLS_FEED_CACHE
 
-    get_cls_feed_cache().clear()
+    CLS_FEED_CACHE.clear()
     r = client.get(f"/api/v1/news/market-recap?date={VALID_DATE}")
     assert r.status_code == 200
     body = r.json()

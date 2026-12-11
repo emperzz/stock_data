@@ -403,23 +403,6 @@ class TradeCalendarResponse(BaseModel):
     total: int = Field(description="Total number of trade dates")
 
 
-class IntradayData(BaseModel):
-    """Single intraday minute-level data point."""
-
-    time: str = Field(description="Time (HH:MM:SS)")
-    open: float = Field(description="Opening price")
-    high: float = Field(description="Highest price")
-    low: float = Field(description="Lowest price")
-    close: float = Field(description="Closing price")
-    volume: int = Field(description="Volume (in shares / 股; invariant per spec §3.4)")
-    volume_unit: Literal["share"] = Field(
-        default="share",
-        description="Volume unit. Always 'share' (股) — invariant enforced by fetcher "
-        "normalization per spec §3.4.",
-    )
-    amount: float | None = Field(default=None, description="Amount")
-
-
 FuyaoBoardTag = Literal["cn_concept", "industry", "region", "tszs"]
 
 

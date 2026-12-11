@@ -359,45 +359,12 @@ class ZzshareFetcher(SDKFetcherMixin, BaseFetcher):
         "60": "60min",
     }
 
-    def get_intraday_data(
-        self, stock_code: str, period: str = "5", adjust: str = ""
-    ) -> pd.DataFrame | None:
-        """Fetch minute K-line from zzshare (period=1/5/15/30/60).
-
-        Single-day, latest available (today - 2 days as a safe trade-time
-        default — same heuristic the previous inline implementation used).
-
-        Note: zzshare minute K does not support adjust — the ``adjust`` param
-        is accepted for interface symmetry but is not forwarded to the SDK.
-        """
-        freq = self._PERIOD_TO_FREQ.get(period, "5min")
-        trade_time = (datetime.now() - timedelta(days=2)).strftime("%Y%m%d")
-        df = self._fetch_minute_kline(stock_code, trade_time, freq)
-        if df is None:
-            return None
-        df = df.copy()
-        if "vol" in df.columns:
-            df = df.rename(columns={"vol": "volume"})
-        if "trade_time" in df.columns:
-            # YYYYMMDDHHMM (12 digits) -> HH:MM:SS (positions 8..12 = HHMM, pad SS=00)
-            df["time"] = (
-                df["trade_time"]
-                .astype(str)
-                .str.slice(8, 12)
-                .apply(lambda s: f"{s[:2]}:{s[2:4]}:00" if len(s) == 4 else s)
-            )
-            df = df.drop(columns=["trade_time"])
-        keep = ["time", "open", "high", "low", "close", "volume", "amount"]
-        df = df[[c for c in keep if c in df.columns]]
-        return df
-
     def _fetch_minute_kline(
         self, stock_code: str, trade_date_yyyymmdd: str, freq: str
     ) -> pd.DataFrame | None:
         """底层调 api.stk_mins,返回 DataFrame 或 None。
 
-        单日调用封装。统一供 _fetch_raw_data（多日循环）和
-        get_intraday_data（单日）使用。SDK 不可用、上游异常、
+        供 _fetch_raw_data 按日查询区间数据。SDK 不可用、上游异常
         或返回空 df 时返回 None，调用方需自行决定下一步。
         """
         self._ensure_api()

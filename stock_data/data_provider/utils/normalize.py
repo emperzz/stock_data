@@ -245,10 +245,7 @@ def source_slug(fetcher_name: str) -> str:
         "Zhitu"             → "zhitu"       (already bare)
         ""                  → ""
 
-    Single source of truth for the slug rule: ``DataFetcherManager._derive_slug``
-    (source-routing lookups) and ``BaseFetcher.enabled_env_var`` (the
-    <SLUG>_ENABLED switch) both call this, so an env var name can never
-    disagree with the slug a caller passes as ``?source=``.
+    Source routing and the per-fetcher enable switch use the same rule.
     """
     if not fetcher_name:
         return ""

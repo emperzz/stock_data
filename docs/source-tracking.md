@@ -29,7 +29,7 @@ summary and points here for the per-endpoint matrix.
 
 > 注 (2026-10-08)：本表旧行的示例写小写 slug（`tushare`/`eastmoney`），但 `/stocks/*` 家族
 > 路由实测直传 `fetcher.name`（CamelCase，`test_routes.py` 钉住）；`cls.py` 走
-> `_derive_slug()` 出小写。仓库存在两种形态并存，新端点（财务三端点）跟随 **stocks 家族
+> `source_slug()` 出小写。仓库存在两种形态并存，新端点（财务三端点）跟随 **stocks 家族
 > CamelCase** 先例；统一清理另行处理。
 
 > `/stocks` 暴露 `source` 字段 (post-2026-07-29): 每个 list entry 的 source 是 metadata origin (akshare/zzshare/persistence) 或 quote fetcher (当 `?include_quote=true`)。`/calendar` 仍然不暴露 source (response model 无该字段)。

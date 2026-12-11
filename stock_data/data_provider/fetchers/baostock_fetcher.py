@@ -266,29 +266,6 @@ class BaostockFetcher(SDKFetcherMixin, BaseFetcher):
         # Baostock has no realtime quotes API, only historical K-line data
         return None
 
-    def get_stock_name(self, stock_code: str) -> str | None:
-        """Get stock name from Baostock query_stock_basic."""
-        self._ensure_api()
-        if not BaostockFetcher._init_ok:
-            return None
-
-        try:
-            import baostock as bs
-
-            bs_code, _ = self._convert_code(stock_code)
-            rs = bs.query_stock_basic(code=bs_code)
-            if rs.error_code != "0":
-                return None
-
-            while rs.next():
-                row = rs.get_row_data()
-                if len(row) >= 2:
-                    return row[1]  # code_name
-        except Exception:
-            logger.debug("Failed to query stock name via baostock", exc_info=True)
-
-        return None
-
     def get_all_stocks(self, market: str = "cn") -> list:
         """
         Get all available stocks for a market.
@@ -362,42 +339,6 @@ class BaostockFetcher(SDKFetcherMixin, BaseFetcher):
         except Exception as e:
             logger.warning(f"[BaostockFetcher] get_all_stocks failed: {e}")
             return []
-
-    def get_index_historical(
-        self, index_code: str, start_date: str | None, end_date: str | None, frequency: str
-    ) -> pd.DataFrame | None:
-        """Get historical K-line data for a CSI index.
-
-        Internally delegates to get_kline_data which handles CSI indices via
-        _convert_code (sh.000300 / sz.399006 format). Only d/w/m supported;
-        minute frequency not supported for indices.
-
-        Args:
-            index_code: Index code (e.g., 000300, 399006)
-            start_date: Start date (YYYY-MM-DD)
-            end_date: End date (YYYY-MM-DD)
-            frequency: K-line period - 'd'=daily, 'w'=weekly, 'm'=monthly
-
-        Returns:
-            DataFrame or None if not supported.
-        """
-        from datetime import datetime, timedelta
-
-        code = normalize_stock_code(index_code)
-        if not is_index_code(code) or get_index_type(code) != "csi":
-            return None
-        if frequency in ("5", "15", "30", "60"):
-            return None
-
-        if not start_date:
-            start_date = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
-        if not end_date:
-            end_date = datetime.now().strftime("%Y-%m-%d")
-
-        try:
-            return self.get_kline_data(index_code, start_date, end_date, frequency=frequency)
-        except DataFetchError:
-            return None
 
     # ---------- dividend ----------
 

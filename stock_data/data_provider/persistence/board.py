@@ -1059,43 +1059,21 @@ def read_membership(
     if (board_code is None) == (stock_code is None):
         raise ValueError("Exactly one of board_code or stock_code must be set, not both/neither.")
 
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    if board_code is not None:
-        sql = """SELECT board_code, stock_code, source, board_name, stock_name,
-                        board_type, subtype, refreshed_at
-                 FROM stock_board_membership
-                 WHERE board_code = ?"""
-        params: tuple = (board_code,)
-    else:
-        sql = """SELECT board_code, stock_code, source, board_name, stock_name,
-                        board_type, subtype, refreshed_at
-                 FROM stock_board_membership
-                 WHERE stock_code = ?"""
-        params = (stock_code,)
-
+    filter_column, code = (
+        ("board_code", board_code) if board_code is not None else ("stock_code", stock_code)
+    )
+    sql = f"""SELECT board_code, stock_code, source, board_name, stock_name,
+                     board_type, subtype, refreshed_at
+              FROM stock_board_membership
+              WHERE {filter_column} = ?"""
+    params = (code,)
     if source is not None:
         sql += " AND source = ?"
         params = params + (source,)
 
     sql += " ORDER BY board_code, stock_code"
 
-    cursor.execute(sql, params)
-    rows = cursor.fetchall()
-    return [
-        {
-            "board_code": r["board_code"],
-            "stock_code": r["stock_code"],
-            "source": r["source"],
-            "board_name": r["board_name"],
-            "stock_name": r["stock_name"],
-            "board_type": r["board_type"],
-            "subtype": r["subtype"],
-            "refreshed_at": r["refreshed_at"],
-        }
-        for r in rows
-    ]
+    return [dict(row) for row in get_connection().execute(sql, params)]
 
 
 def read_memberships_by_codes(
@@ -1172,45 +1150,38 @@ def upsert_membership_bulk(
     board_name: str,
     board_type: str,
     subtype: str | None,
-    conn: sqlite3.Connection | None = None,
 ) -> int:
-    """Bulk upsert all stocks for one board. Returns count of rows affected.
-
-    Args:
-        source: 'eastmoney' | 'zhitu' | 'zzshare'
-        stocks: list of {stock_code, stock_name}
-        board_code: e.g. 'BK1001' (eastmoney) or 'sw_yx' (zhitu)
-        board_name: e.g. '白酒' (denormalized for read perf)
-        board_type: 'concept' | 'industry' | 'index' | 'special'
-        subtype: source-specific subtype string
-        conn: optional SQLite connection. When None, opens a fresh
-            connection via get_connection(). Pass an existing
-            connection when calling from a multi-threaded caller
-            (each thread should own its own connection).
-
-    Implementation notes:
-        - DELETE-then-INSERT inside the same ``with conn:`` transaction:
-          stocks that left the board upstream are purged so the cache
-          reflects the current snapshot rather than a monotonic union of
-          all historical members. Both backfill tools
-          (``tools/build_membership_index.py``, ``persistence/backfill.py``)
-          pass the full board membership per call — partial-update
-          callers would silently lose rows.
-        - Uses INSERT OR REPLACE so refreshed_at = CURRENT_TIMESTAMP.
-        - One executemany call (one transaction) for the whole batch.
-        - Returns the number of stock rows passed in (rows upserted).
-    """
+    """Replace a board's membership snapshot, defaulting omitted stock names to empty."""
     if not stocks:
         return 0
 
     init_schema()
-    if conn is None:
-        conn = get_connection()
+    return _replace_membership_snapshot(
+        get_connection(),
+        board_code,
+        source,
+        stocks,
+        board_name,
+        board_type,
+        subtype,
+        require_stock_name=False,
+    )
+
+
+def _replace_membership_snapshot(
+    conn: sqlite3.Connection,
+    board_code: str,
+    source: str,
+    stocks: list[dict],
+    board_name: str,
+    board_type: str,
+    subtype: str | None,
+    *,
+    require_stock_name: bool,
+) -> int:
+    """Atomically replace the complete snapshot for one board and source."""
     with conn:
-        cursor = conn.cursor()
-        # Purge stale members that left the board upstream, scoped to
-        # (board_code, source) so other boards / source labels are untouched.
-        cursor.execute(
+        conn.execute(
             "DELETE FROM stock_board_membership WHERE board_code = ? AND source = ?",
             (board_code, source),
         )
@@ -1219,14 +1190,14 @@ def upsert_membership_bulk(
                 board_code,
                 source,
                 s["stock_code"],
-                s.get("stock_name", ""),
+                s["stock_name"] if require_stock_name else s.get("stock_name", ""),
                 board_name,
                 board_type,
                 subtype,
             )
             for s in stocks
         ]
-        cursor.executemany(
+        conn.executemany(
             """INSERT OR REPLACE INTO stock_board_membership
                (board_code, source, stock_code, stock_name,
                 board_name, board_type, subtype, refreshed_at)
@@ -1877,39 +1848,18 @@ def update_cached_board_stocks(board_code: str, source: str, stocks: list) -> in
     subtype = board_row["subtype"] if board_row else None
 
     try:
-        with conn:
-            cursor = conn.cursor()
-            # Purge stale members that left the board upstream, scoped to
-            # (board_code, source). The fetch path always re-reads the full
-            # board on cache miss, so DELETE-then-INSERT inside one
-            # transaction is the correct "snapshot replace" semantics —
-            # partial-update callers would lose rows.
-            cursor.execute(
-                "DELETE FROM stock_board_membership WHERE board_code = ? AND source = ?",
-                (board_code, source),
-            )
-            cursor.executemany(
-                """INSERT OR REPLACE INTO stock_board_membership
-                   (board_code, source, stock_code, stock_name,
-                    board_name, board_type, subtype, refreshed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                [
-                    (
-                        board_code,
-                        source,
-                        s["stock_code"],
-                        s["stock_name"],
-                        board_name,
-                        board_type,
-                        subtype,
-                    )
-                    for s in stocks
-                ],
-            )
-            logger.info(
-                f"[BoardCache] Updated {len(stocks)} stocks for board {board_code}/{source}"
-            )
-            return len(stocks)
+        written = _replace_membership_snapshot(
+            conn,
+            board_code,
+            source,
+            stocks,
+            board_name,
+            board_type,
+            subtype,
+            require_stock_name=True,
+        )
     except Exception as e:
         logger.error(f"[BoardCache] Update board stocks failed: {e}")
         raise
+    logger.info(f"[BoardCache] Updated {written} stocks for board {board_code}/{source}")
+    return written

@@ -25,13 +25,13 @@ from ...data_provider.persistence import board as stock_board_cache
 from ...data_provider.persistence import trade_calendar
 from .._helpers import stock_boards
 from ..cache import (
+    BOARD_NEWS_CACHE,
+    BOARD_SURGES_CACHE,
+    POOLS_CACHE,
+    REASONS_CACHE,
     cache_endpoint,
     cached_lookup,
     cached_store,
-    get_board_news_cache,
-    get_board_surges_cache,
-    get_pools_cache,
-    get_reasons_cache,
     is_cache_enabled,
     make_board_news_cache_key,
     make_board_surges_cache_key,
@@ -420,8 +420,7 @@ def _parse_stock_boards_source_csv(raw: str | None) -> list[str]:
                 detail={
                     "error": "invalid_source",
                     "message": (
-                        f"Unknown stock-boards source {s!r}. "
-                        f"Valid sources: {list(valid_set)}"
+                        f"Unknown stock-boards source {s!r}. Valid sources: {list(valid_set)}"
                     ),
                 },
             )
@@ -1322,7 +1321,7 @@ def get_board_history(
 )
 @map_errors
 @cache_endpoint(
-    lambda *a, **kw: get_board_news_cache(),
+    BOARD_NEWS_CACHE,
     make_board_news_cache_key,
     "board_news",
 )
@@ -1364,7 +1363,7 @@ def get_board_news_route(
 )
 @map_errors
 @cache_endpoint(
-    lambda *a, **kw: get_board_surges_cache(),
+    BOARD_SURGES_CACHE,
     make_board_surges_cache_key,
     "board_surges",
 )
@@ -1455,7 +1454,7 @@ def get_pools(
 
     cache_key = make_pools_cache_key(type, query_date)
     if is_current_day and is_cache_enabled():
-        hit = cached_lookup(get_pools_cache, cache_key, "pools")
+        hit = cached_lookup(POOLS_CACHE, cache_key, "pools")
         if hit is not None:
             return hit
 
@@ -1497,7 +1496,7 @@ def get_pools(
     )
 
     if is_current_day:
-        cached_store(get_pools_cache, cache_key, result)
+        cached_store(POOLS_CACHE, cache_key, result)
     return result
 
 
@@ -1549,7 +1548,7 @@ def get_reasons(
 
     cache_key = make_reasons_cache_key(query_date)
     if is_current_day and is_cache_enabled():
-        hit = cached_lookup(get_reasons_cache, cache_key, "reasons")
+        hit = cached_lookup(REASONS_CACHE, cache_key, "reasons")
         if hit is not None:
             return hit
 
@@ -1587,7 +1586,7 @@ def get_reasons(
     )
 
     if is_current_day:
-        cached_store(get_reasons_cache, cache_key, result)
+        cached_store(REASONS_CACHE, cache_key, result)
     return result
 
 

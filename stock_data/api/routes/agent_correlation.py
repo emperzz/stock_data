@@ -410,7 +410,7 @@ def _parse_and_validate(raw: dict) -> tuple[list[dict], list[str], list[dict]]:
 
 # ----- markdown renderer -----
 # Called directly from the route via PlainTextResponse (?format=md), bypassing
-# agent._MD_TEMPLATES — deliberate deviation, spec §2.4 (no JSON-fallback /
+# agent._render_agent — deliberate deviation, spec §2.4 (no JSON-fallback /
 # X-MD-Render-Error header contract on this projection).
 
 

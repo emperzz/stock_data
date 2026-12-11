@@ -131,7 +131,6 @@ class DataFetcherManager:
 
     def __init__(self, fetchers: list[BaseFetcher] | None = None):
         self._fetchers: list[BaseFetcher] = []
-        self._fetchers_by_name: dict = {}
         # Slug → fetcher 路由索引。Slug 从 fetcher.name 派生（去掉 "Fetcher" 后缀，转小写）。
         # 例如 "ZhituFetcher" → "zhitu", "EastMoneyFetcher" → "eastmoney"。
         # 用于 _with_source() 的 source 参数（API 层传 slug 形式）。
@@ -148,21 +147,12 @@ class DataFetcherManager:
         """Clear all fetchers, allowing re-registration (e.g., after config changes)."""
         with self._lock:
             self._fetchers.clear()
-            self._fetchers_by_name.clear()
             self._slug_index.clear()
 
     def _refresh_index(self) -> None:
-        """Refresh name and slug indices from ``_fetchers``.
-
-        Both indices are derived state and must be rebuilt together whenever
-        ``_fetchers`` changes. Without the slug rebuild, source-routed
-        lookups (e.g. ``_with_source(source='zzshare')``) fail after
-        ``add_fetcher()`` even though ``add_fetcher`` is the production
-        registration path used by ``create_default_manager()``.
-        """
-        self._fetchers_by_name = {f.name: f for f in self._fetchers}
+        """Rebuild the source slug index after registration changes."""
         self._slug_index = {
-            slug: f for f in self._fetchers for slug in [self._derive_slug(f.name)] if slug
+            slug: fetcher for fetcher in self._fetchers if (slug := source_slug(fetcher.name))
         }
 
     def add_fetcher(self, fetcher: BaseFetcher) -> None:
@@ -193,22 +183,6 @@ class DataFetcherManager:
         return sorted(
             result, key=lambda f: fetcher_routing_key(f.name, f.priority, (capability.name,))
         )
-
-    @staticmethod
-    def _derive_slug(fetcher_name: str) -> str:
-        """Derive source slug from fetcher class name.
-
-        Delegates to :func:`source_slug` so the slug a caller passes as
-        ``?source=`` and the ``<SLUG>_ENABLED`` env var name can never
-        disagree — both come from one rule.
-
-        Examples:
-            "ZhituFetcher" → "zhitu"
-            "EastMoneyFetcher" → "eastmoney"
-            "Zhitu" → "zhitu"  # already bare
-            "MyquantFetcher" → "myquant"
-        """
-        return source_slug(fetcher_name)
 
     def get_fetcher(self, source: str) -> BaseFetcher:
         """Look up a fetcher instance by its source slug (or full class name).
@@ -297,19 +271,7 @@ class DataFetcherManager:
             Exception: any exception raised inside ``call`` propagates
                 unchanged — no failover is attempted.
         """
-        # 1. Slug match (preferred — API layer uses slug form)
-        # 2. Fallback to full name match (case-insensitive)
-        target: BaseFetcher | None = None
-        with self._lock:
-            target = self._slug_index.get(source.lower())
-            if target is None:
-                for f in self._fetchers:
-                    if f.name.lower() == source.lower():
-                        target = f
-                        break
-        if target is None:
-            _raise_if_disabled(source)
-            raise ValueError(f"No fetcher with name {source!r} is registered")
+        target = self.get_fetcher(source)
         if market not in target.supported_markets:
             raise ValueError(
                 f"Fetcher {target.name!r} does not support market {market!r} "
@@ -1270,9 +1232,8 @@ class DataFetcherManager:
 
         # Normalize source to slug form so the freq map lookup works for
         # both API-level "ths" / "eastmoney" and the manager's internal
-        # full-class-name form ("ThsFetcher" / "EastMoneyFetcher"). Mirrors
-        # the slug derivation in ``_derive_slug`` / ``_with_source``.
-        slug = self._derive_slug(source)
+        # full-class-name form ("ThsFetcher" / "EastMoneyFetcher").
+        slug = source_slug(source)
         valid_freqs = BOARD_KLINE_FREQ_BY_SOURCE.get(slug)
         if valid_freqs is None:
             raise ValueError(
@@ -1338,7 +1299,7 @@ class DataFetcherManager:
             )
 
         def fetch_quote(legacy):
-            if self._derive_slug(source) != "ths" or board_type not in (
+            if source_slug(source) != "ths" or board_type not in (
                 None,
                 "concept",
                 "industry",

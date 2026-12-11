@@ -27,9 +27,9 @@ def reset_before_test():
     # aren't masked by a previous test's cached payload. Without this,
     # the new TestListStocks cases (which patch manager.get_realtime_quotes
     # and stock_list.get_stock_list) see stale rows from earlier tests.
-    from stock_data.api.cache import get_stock_list_cache, get_stock_list_quote_cache
+    from stock_data.api.cache import STOCK_LIST_CACHE, get_stock_list_quote_cache
 
-    get_stock_list_cache().clear()
+    STOCK_LIST_CACHE.clear()
     get_stock_list_quote_cache().clear()
     yield
 

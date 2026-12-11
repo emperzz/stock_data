@@ -15,10 +15,10 @@ from fastapi import Query
 
 from ...data_provider.indicators import available_catalog
 from ..cache import (
+    DRAGONTIGER_CACHE,
+    HOT_TOPICS_CACHE,
+    NORTH_FLOW_CACHE,
     cache_endpoint,
-    get_dragontiger_cache,
-    get_hot_topics_cache,
-    get_north_flow_cache,
     make_daily_dragon_tiger_cache_key,
     make_hot_topics_cache_key,
     make_north_flow_cache_key,
@@ -58,7 +58,7 @@ from .helpers import get_manager
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_dragontiger_cache(),
+    DRAGONTIGER_CACHE,
     key_builder=lambda trade_date, min_net_buy: make_daily_dragon_tiger_cache_key(
         trade_date, min_net_buy
     ),
@@ -106,7 +106,7 @@ def get_daily_dragon_tiger(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_hot_topics_cache(),
+    HOT_TOPICS_CACHE,
     key_builder=lambda date: make_hot_topics_cache_key(date),
     hit_label="hot_topics",
 )
@@ -143,7 +143,7 @@ def get_hot_topics(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_north_flow_cache(),
+    NORTH_FLOW_CACHE,
     key_builder=lambda: make_north_flow_cache_key(),
     hit_label="north_flow",
 )

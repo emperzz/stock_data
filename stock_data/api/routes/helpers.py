@@ -258,6 +258,45 @@ def _parse_indicators_param(indicators: str | None) -> list[str]:
     return out
 
 
+def _load_kline(
+    code: str,
+    period: str,
+    start_date: str,
+    end_date: str | None,
+    indicators: str | None,
+    *,
+    asset: str,
+    adjust: str | None = None,
+    manager: DataFetcherManager | None = None,
+) -> tuple[list[KLineData], str]:
+    """Fetch warmup bars and merge an eligible live bar before computing indicators."""
+    frequency = _period_to_freq(period)
+    market = index_market_tag(code) if asset == "index" else market_tag(code)
+    is_a_share = market == "csi"
+    effective_end = end_date or (shanghai_today() if is_a_share else date.today().isoformat())
+    _validate_kline_window(start_date, effective_end)
+    requested_indicators = _parse_indicators_param(indicators)
+    effective_start = _expand_indicator_lookback(
+        requested_indicators, start_date, frequency, use_trade_calendar=is_a_share
+    )
+
+    if manager is None:
+        manager = get_manager()
+    df, source = manager.get_kline_data(
+        code,
+        start_date=effective_start,
+        end_date=effective_end,
+        frequency=frequency,
+        adjust=adjust,
+        asset=asset,
+    )
+    df, _ = _maybe_merge_today_bar(
+        df, code, end_date, frequency, manager, asset=asset, adjust=adjust
+    )
+    df = _finalize_kline(df, requested_indicators, start_date=start_date)
+    return [_build_kline_data(row) for row in df.to_dict("records")], source
+
+
 def _validate_kline_window(start_date: str, end_date: str) -> None:
     start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
     if start.isoformat() != start_date or end.isoformat() != end_date:
@@ -470,7 +509,7 @@ def _maybe_merge_today_bar(
     return pd.concat([df, pd.DataFrame([today_bar])], ignore_index=True), True
 
 
-def _build_kline_data(row: dict, format_date) -> KLineData:
+def _build_kline_data(row: dict) -> KLineData:
     """Build a :class:`KLineData` from a DataFrame row dict."""
     # Defensive invariant, not a workaround: the ``indicators`` column is
     # object-dtype, so any row that did not go through ``compute()`` (a row
@@ -481,7 +520,7 @@ def _build_kline_data(row: dict, format_date) -> KLineData:
     ind = row.get("indicators")
     ind = ind if isinstance(ind, dict) else None
     return KLineData(
-        date=format_date(row.get("date")),
+        date=_format_date(row.get("date")),
         open=safe_float(row.get("open"), 0.0),
         high=safe_float(row.get("high"), 0.0),
         low=safe_float(row.get("low"), 0.0),

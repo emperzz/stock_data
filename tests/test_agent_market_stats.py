@@ -37,9 +37,9 @@ def client():
 def _clear_quote_cache():
     """Reset the in-memory quote cache between tests so a 60s TTL
     doesn't leak state across tests."""
-    from stock_data.api.cache import get_quote_cache
+    from stock_data.api.cache import QUOTE_CACHE
 
-    cache = get_quote_cache()
+    cache = QUOTE_CACHE
     cache.clear()
     yield
     cache.clear()
@@ -302,9 +302,9 @@ def test_market_stats_cache_hit_skips_upstream(monkeypatch):
     fake_cache.get_board_list.return_value = (boards, "ths")
     monkeypatch.setattr(agent_module, "stock_board_cache", fake_cache)
 
-    from stock_data.api.cache import get_quote_cache
+    from stock_data.api.cache import QUOTE_CACHE
 
-    get_quote_cache().clear()
+    QUOTE_CACHE.clear()
 
     # First call → upstream invoked
     resp1 = fresh_client.get("/api/v1/agent/market-stats")
@@ -511,9 +511,9 @@ class TestMarketStatsPoolsBlock:
             zt_value=([{"code": "600519"}], "akshare", None),
             dt_value=([{"code": "000001"}], "akshare", None),
         )
-        from stock_data.api.cache import get_quote_cache
+        from stock_data.api.cache import QUOTE_CACHE
 
-        get_quote_cache().clear()
+        QUOTE_CACHE.clear()
 
         fresh_client.get("/api/v1/agent/market-stats?trade_date=2026-09-01")
         assert fake_manager.get_zt_pool.call_count == 2

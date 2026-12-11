@@ -11,27 +11,10 @@ Default period = 14. Needs OHLC.
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 from .types import OHLCV
-
-
-def _sma(values: list[float | None], period: int) -> list[float | None]:
-    """Plain SMA that skips None values in the window."""
-    out: list[float | None] = []
-    window: list[float] = []
-    for v in values:
-        if v is None:
-            out.append(None)
-            continue
-        window.append(v)
-        if len(window) > period:
-            window.pop(0)
-        if len(window) == period:
-            out.append(sum(window) / period)
-        else:
-            out.append(None)
-    return out
 
 
 def calcCCI(  # noqa: N802
@@ -43,35 +26,26 @@ def calcCCI(  # noqa: N802
     if period <= 0:
         raise ValueError(f"period must be > 0, got {period}")
 
-    tp: list[float | None] = []
+    window: deque[float] = deque(maxlen=min(period, len(bars)))
+    out: list[dict[str, float | None]] = []
     for bar in bars:
         h = bar.get("high")
         low = bar.get("low")
         c = bar.get("close")
         if h is None or low is None or c is None:
-            tp.append(None)
+            window.clear()
         else:
-            tp.append((h + low + c) / 3.0)
+            window.append((h + low + c) / 3.0)
 
-    ma_tp = _sma(tp, period)
-
-    out: list[dict[str, float | None]] = []
-    for i, bar in enumerate(bars):
-        ma = ma_tp[i]
-        if ma is None or bar.get("high") is None or bar.get("low") is None:
-            out.append({"cci": None})
-            continue
-
-        # Mean absolute deviation over the last `period` TPs
-        window = [v for v in tp[max(0, i - period + 1) : i + 1] if v is not None]
         if len(window) < period:
             out.append({"cci": None})
             continue
+        ma = sum(window) / period
         md = sum(abs(v - ma) for v in window) / period
         if md == 0:
             out.append({"cci": None})
             continue
-        cci = (tp[i] - ma) / (0.015 * md)
+        cci = (window[-1] - ma) / (0.015 * md)
         out.append({"cci": round(cci, 2)})
 
     return out

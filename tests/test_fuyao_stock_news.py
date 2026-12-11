@@ -8,7 +8,6 @@ from unittest.mock import Mock
 
 import pytest
 import requests
-from cachetools import TTLCache
 
 from stock_data.api import cache
 from stock_data.api.routes import news
@@ -110,15 +109,17 @@ def test_eastmoney_hit_skips_fallbacks(news_manager, fuyao_http, monkeypatch):
     ths_get.assert_not_called()
 
 
-def test_endpoint_uses_fuyao_after_eastmoney_fails(client, news_manager, fuyao_http, monkeypatch):
+def test_endpoint_uses_fuyao_after_eastmoney_fails(
+    client, news_manager, fuyao_http, monkeypatch, request
+):
     eastmoney = news_manager.get_fetcher("eastmoney")
     ths = news_manager.get_fetcher("ths")
     monkeypatch.setattr(eastmoney, "get_stock_news", Mock(side_effect=DataFetchError("EM down")))
     ths_get = Mock()
     monkeypatch.setattr(ths, "get_stock_news", ths_get)
     monkeypatch.setattr(news, "get_manager", lambda: news_manager)
-    response_cache = TTLCache(maxsize=4, ttl=300)
-    monkeypatch.setattr(news, "get_news_search_cache", lambda: response_cache)
+    cache.NEWS_SEARCH_CACHE.clear()
+    request.addfinalizer(cache.NEWS_SEARCH_CACHE.clear)
     monkeypatch.setattr(cache, "_ENABLE_CACHE", True)
     fuyao_http.side_effect = [
         _page([_item()]),

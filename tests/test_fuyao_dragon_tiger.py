@@ -70,7 +70,7 @@ def routed(monkeypatch):
     http = Mock()
     monkeypatch.setattr(requests, "get", http)
     monkeypatch.setattr(cache, "_ENABLE_CACHE", True)
-    cache.get_dragontiger_cache().clear()
+    cache.DRAGONTIGER_CACHE.clear()
 
     def connect():
         manager = routing.create_default_manager()
@@ -79,7 +79,7 @@ def routed(monkeypatch):
         return manager
 
     yield TestClient(app), connect, zzshare, eastmoney, http
-    cache.get_dragontiger_cache().clear()
+    cache.DRAGONTIGER_CACHE.clear()
 
 
 def reply(http, payload):

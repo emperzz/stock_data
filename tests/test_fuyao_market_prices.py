@@ -140,7 +140,7 @@ def routed(app, tmp_db, monkeypatch):
 
     for mod in (fuyao, market_quotes):
         monkeypatch.setattr(mod, "datetime", Clock)
-    for mod in (helpers, stocks, indices, fuyao):
+    for mod in (helpers, fuyao):
         monkeypatch.setattr(mod, "shanghai_today", lambda: "2026-12-11")
     monkeypatch.setattr(requests, "get", request)
     monkeypatch.setattr(
@@ -162,8 +162,8 @@ def routed(app, tmp_db, monkeypatch):
         cache.get_kline_cache("d"),
         cache.get_kline_cache("w"),
         cache.get_kline_cache("m"),
-        cache.get_quote_cache(),
-        cache.get_index_quote_cache(),
+        cache.QUOTE_CACHE,
+        cache.INDEX_QUOTE_CACHE,
         market_quotes.get_stock_list_quote_cache(),
         market_quotes.get_stock_list_quote_slow(),
     ]
@@ -177,7 +177,7 @@ def routed(app, tmp_db, monkeypatch):
 
     def connect():
         manager = routing.create_default_manager()
-        for mod in (stocks, indices):
+        for mod in (helpers, stocks, indices):
             monkeypatch.setattr(mod, "get_manager", lambda: manager)
         monkeypatch.setattr(app.state, "manager", manager, raising=False)
         return manager

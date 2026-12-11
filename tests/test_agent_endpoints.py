@@ -1,6 +1,5 @@
 """Tests for /api/v1/agent/* endpoints (Phase 1 + Phase 2)."""
 
-import contextlib
 from unittest.mock import patch
 
 import pandas as pd
@@ -13,30 +12,23 @@ from stock_data.data_provider.core.types import RealtimeSource, UnifiedRealtimeQ
 @pytest.fixture(autouse=True)
 def reset_before_test():
     reset_manager()
-    # Clear all response-level TTLCaches (incl. the get_quote_cache slot
+    # Clear all response-level TTLCaches (incl. the QUOTE_CACHE slot
     # reused by agent endpoints) so the same body+codes tuple doesn't
     # leak a result from a prior test.
     from stock_data.api import cache as api_cache
 
-    for getter_name in (
-        "get_quote_cache",
-        "get_index_quote_cache",
-        "get_history_cache",
-        "get_pools_cache",
-        "get_stock_info_cache",
-        "get_news_flash_cache",
-        "get_cls_feed_cache",
-        "get_dragontiger_cache",
+    for response_cache in (
+        api_cache.QUOTE_CACHE,
+        api_cache.INDEX_QUOTE_CACHE,
+        api_cache.POOLS_CACHE,
+        api_cache.STOCK_INFO_CACHE,
+        api_cache.NEWS_FLASH_CACHE,
+        api_cache.CLS_FEED_CACHE,
+        api_cache.DRAGONTIGER_CACHE,
     ):
-        getter = getattr(api_cache, getter_name, None)
-        if getter is None:
-            continue
-        with contextlib.suppress(TypeError):
-            getter().clear()
-        # get_history_cache needs a frequency arg
-        for f in ("d", "w", "m", "1", "5", "15", "30", "60"):
-            with contextlib.suppress(Exception):
-                api_cache.get_history_cache(f).clear()
+        response_cache.clear()
+    for frequency in ("d", "w", "m", "1"):
+        api_cache.get_kline_cache(frequency).clear()
     yield
 
 
@@ -1266,13 +1258,10 @@ class TestFormatMdFallback:
         payload and a header naming the failure (per proposal §9)."""
         from stock_data.api.routes import agent as agent_module
 
-        # Swap the dict entry directly. The dispatch table holds REFERENCES
-        # captured at import time, so monkeypatch.setattr on the module-level
-        # function name would NOT affect the call site.
         def boom(_p):
             raise RuntimeError("template exploded")
 
-        monkeypatch.setitem(agent_module._MD_TEMPLATES, "market-context", boom)
+        monkeypatch.setattr(agent_module, "render_market_context_as_md", boom)
 
         from unittest.mock import MagicMock
 

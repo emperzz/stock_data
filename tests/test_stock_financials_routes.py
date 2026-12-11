@@ -17,9 +17,9 @@ import pytest
 from requests import Response
 
 from stock_data.api.cache import (
-    get_financial_history_cache,
-    get_financial_snapshot_cache,
-    get_main_business_cache,
+    FINANCIAL_HISTORY_CACHE,
+    FINANCIAL_SNAPSHOT_CACHE,
+    MAIN_BUSINESS_CACHE,
 )
 from stock_data.api.routes import stocks as stocks_module
 from stock_data.data_provider.base import DataCapability, DataFetchError
@@ -143,9 +143,9 @@ class FakeManager:
 @pytest.fixture(autouse=True)
 def _clear_financial_caches():
     caches = (
-        get_financial_snapshot_cache(),
-        get_financial_history_cache(),
-        get_main_business_cache(),
+        FINANCIAL_SNAPSHOT_CACHE,
+        FINANCIAL_HISTORY_CACHE,
+        MAIN_BUSINESS_CACHE,
     )
     for c in caches:
         c.clear()

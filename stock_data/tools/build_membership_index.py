@@ -4,8 +4,8 @@ Usage:
     python -m stock_data.tools.build_membership_index [--source=SRC] [--type=TYPE]
 
 Architecture:
-    - Returns list[BuildReport] (one per source). For source=None, walks
-      all VALID_SOURCES (eastmoney / zhitu / zzshare / ths) and aggregates
+    - Returns one BuildReport per source walked. For source=None, walks
+      all sources supporting the requested board type and aggregates
       into MultiSourceReport for the CLI.
     - Cross-source: each source runs on its own thread (per spec §3 Step 6).
       N sources → N worker threads, each owning one fetcher.
@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import logging
 import random
-import sqlite3
 import sys
 import time
 from collections.abc import Callable
@@ -31,7 +30,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from ..data_provider.persistence import board as board_mod
-from ..data_provider.persistence import db as db_mod
 
 logger = logging.getLogger(__name__)
 
@@ -71,17 +69,16 @@ def build_membership_index(
 
     Args:
         source: one of VALID_SOURCES ('eastmoney' | 'zhitu' | 'zzshare' | 'ths')
-            or None for all
+            or None for all sources supporting the requested type
         board_type: 'concept' | 'industry' | 'index' | 'special' or None for all
+            types supported by each source
         inter_call_sleep: (min, max) jitter range in seconds
         on_progress: optional callback(source, done, total)
         manager: DataFetcherManager instance
 
     Returns:
-        list[BuildReport], one per source walked. For source=None, returns
-        len(VALID_SOURCES) reports (one per VALID_SOURCES). Each source runs
-        on its own worker thread; intra-source fetching stays serial (see
-        module docstring).
+        list[BuildReport], one per source walked. Multiple sources run
+        concurrently. Fetches for each source stay serial.
     """
     if manager is None:
         raise ValueError("manager is required")
@@ -93,11 +90,19 @@ def build_membership_index(
         raise ValueError("inter_call_sleep values must be non-negative")
 
     sources = [source] if source else list(VALID_SOURCES)
-    types = [board_type] if board_type else list(VALID_BOARD_TYPES)
+    if not source and board_type:
+        sources = [src for src in sources if board_type in board_mod.VALID_SUBTYPES_BY_SOURCE[src]]
+    board_mod.init_schema()
 
     reports: list[BuildReport] = [None] * len(sources)  # type: ignore[list-item]
 
     def _run_one(i: int, src: str) -> None:
+        supported_types = board_mod.VALID_SUBTYPES_BY_SOURCE.get(src, VALID_BOARD_TYPES)
+        types = (
+            [board_type]
+            if board_type
+            else [bt for bt in VALID_BOARD_TYPES if bt in supported_types]
+        )
         report = _build_one_source(
             source=src,
             types=types,
@@ -141,7 +146,8 @@ def _build_one_source(
             subtype=None,
             include_quote=False,
         )
-        all_boards.extend(boards)
+        # THS can list sidebar concepts whose public platecode is unresolved.
+        all_boards.extend(board for board in boards if board.get("board_code"))
     report.total_boards = len(all_boards)
 
     if not all_boards:
@@ -151,62 +157,43 @@ def _build_one_source(
     # 2) Per-board fetch + upsert (serial within this source; cross-source
     #    parallelism is handled by build_membership_index's outer pool).
     done_count = 0
-
-    def _process_board(board: dict) -> None:
-        nonlocal done_count
-        # Each source-level worker thread opens its own SQLite connection
-        # (per spec §4.3). WAL mode allows concurrent writers across
-        # threads; the connection's own mutex serializes access within the
-        # thread. Intra-source processing is serial, so we only ever have
-        # one writer per source at a time.
-        conn = sqlite3.connect(str(db_mod.get_db_path()), timeout=30)
-        # Ensure WAL mode is enabled (per-thread connection; main db may
-        # not have been initialized by the server). Once one writer sets
-        # the file's journal_mode to WAL, the setting persists at the file
-        # level — concurrent threads racing to set it again may hit
-        # "database is locked" transiently; the timeout=30 above handles
-        # contention, but we still tolerate a rare failure since WAL is
-        # already active on the file.
+    for board in all_boards:
+        board_code = board["board_code"]
+        board_type = board.get("board_type")
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc):
-                raise
-            logger.debug(f"[build_membership_index] WAL pragma busy (already set): {exc!r}")
-        try:
-            try:
+            if source == "ths":
+                stocks, _ = manager.get_board_stocks_full(
+                    board_code=board_code,
+                    source=source,
+                    board_type=board_type,
+                )
+            else:
                 stocks, _ = manager.get_board_stocks(
-                    board["code"],
+                    board_code=board_code,
                     source=source,
                     include_quote=False,
+                    board_type=board_type,
                 )
-                if stocks:
-                    board_mod.upsert_membership_bulk(
-                        source=source,
-                        stocks=stocks,
-                        board_code=board["code"],
-                        board_name=board.get("name", ""),
-                        board_type=board.get("type", ""),
-                        subtype=board.get("subtype") or "",
-                        conn=conn,
-                    )
-                sleep_s = random.uniform(*inter_call_sleep)
-                time.sleep(sleep_s)
-                done_count += 1
-                report.success_count += 1
-                if on_progress:
-                    on_progress(source, done_count, report.total_boards)
-            except Exception as e:
-                done_count += 1
-                report.error_count += 1
-                if len(report.error_samples) < 20:
-                    report.error_samples.append(f"{board['code']}: {e!r}")
-                logger.warning(f"[build_membership_index] {source}/{board['code']}: {e!r}")
-        finally:
-            conn.close()
-
-    for board in all_boards:
-        _process_board(board)
+            if stocks:
+                board_mod.upsert_membership_bulk(
+                    source=source,
+                    stocks=stocks,
+                    board_code=board_code,
+                    board_name=board.get("name", ""),
+                    board_type=board_type or "",
+                    subtype=board.get("subtype") or "",
+                )
+            time.sleep(random.uniform(*inter_call_sleep))
+            done_count += 1
+            report.success_count += 1
+            if on_progress:
+                on_progress(source, done_count, report.total_boards)
+        except Exception as e:
+            done_count += 1
+            report.error_count += 1
+            if len(report.error_samples) < 20:
+                report.error_samples.append(f"{board_code}: {e!r}")
+            logger.warning(f"[build_membership_index] {source}/{board_code}: {e!r}")
 
     report.duration_seconds = time.time() - t0
     return report
@@ -230,13 +217,13 @@ def main(argv: list[str] | None = None) -> int:
         "--source",
         choices=VALID_SOURCES,
         default=None,
-        help=f"Limit to one source (default: all {len(VALID_SOURCES)})",
+        help="Limit to one source (default: all sources supporting the requested type)",
     )
     parser.add_argument(
         "--type",
         choices=VALID_BOARD_TYPES,
         default=None,
-        help="Limit to one board_type (default: all 4)",
+        help="Limit to one board_type (default: all types supported by each source)",
     )
     parser.add_argument("--inter-call-sleep-min", type=float, default=1.0)
     parser.add_argument("--inter-call-sleep-max", type=float, default=3.0)

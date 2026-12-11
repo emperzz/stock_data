@@ -1,16 +1,16 @@
 """Stock-board enrichment helpers (THS live quote envelope).
 
 Shared by ``/stocks/{code}/boards`` and ``/agent/stocks/batch-profile``.
-Backed by a 60s in-process TTLCache (``_stock_boards_quote_cache``).
+Backed by a 60s in-process TTLCache (``STOCK_BOARDS_QUOTE_CACHE``).
 """
 
 import logging
 
 from ...data_provider.base import DataFetchError
 from ..cache import (
+    STOCK_BOARDS_QUOTE_CACHE,
     cached_lookup,
     cached_store,
-    get_stock_boards_quote_cache,
     is_cache_enabled,
 )
 
@@ -122,8 +122,8 @@ def fetch_stock_boards_quote_enrichment(
     per (stock_code) per minute, regardless of how many
     ``GET /stocks/{code}/boards`` requests land on the server.
 
-    Cache slot: dedicated ``_stock_boards_quote_cache`` (maxsize=512, ttl=60s)
-    in ``api/cache.py`` — split out from the shared ``_quote_cache`` so the
+    Cache slot: dedicated ``STOCK_BOARDS_QUOTE_CACHE`` (maxsize=512, ttl=60s)
+    in ``api/cache.py`` — split out from the shared ``QUOTE_CACHE`` so the
     high-fanout enrichment keys don't evict true quote keys
     (e.g. ``"600519"``, ``"idx_quote:000300"``).
 
@@ -139,7 +139,7 @@ def fetch_stock_boards_quote_enrichment(
     if not is_cache_enabled():
         return None, {}
     cache_key = f"stock_boards_quote:{stock_code}"
-    hit = cached_lookup(get_stock_boards_quote_cache, cache_key, "stock_boards_quote")
+    hit = cached_lookup(STOCK_BOARDS_QUOTE_CACHE, cache_key, "stock_boards_quote")
     if hit is not None:
         return hit
     try:
@@ -158,7 +158,7 @@ def fetch_stock_boards_quote_enrichment(
     if not result:
         # Cache the empty result for 60s so we don't keep retrying the
         # upstream for a stock that genuinely has no concept membership.
-        cached_store(get_stock_boards_quote_cache, cache_key, ([], {}))
+        cached_store(STOCK_BOARDS_QUOTE_CACHE, cache_key, ([], {}))
         return [], {}
     enrichment: dict[str, dict] = {}
     for entry in result:
@@ -172,5 +172,5 @@ def fetch_stock_boards_quote_enrichment(
         # placeholder row) read it off ``fetcher_full_result`` via
         # ``merge_live_board_fields``, which scopes the substitution.
         enrichment[code] = {k: entry.get(k) for k in ENRICHMENT_KEYS}
-    cached_store(get_stock_boards_quote_cache, cache_key, (result, enrichment))
+    cached_store(STOCK_BOARDS_QUOTE_CACHE, cache_key, (result, enrichment))
     return result, enrichment

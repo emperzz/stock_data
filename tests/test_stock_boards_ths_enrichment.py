@@ -32,9 +32,9 @@ from unittest.mock import patch
 
 def _clear_stock_boards_quote_cache():
     """Wipe the dedicated 60s TTLCache so per-test enrichment results don't leak."""
-    from stock_data.api.cache import get_stock_boards_quote_cache
+    from stock_data.api.cache import STOCK_BOARDS_QUOTE_CACHE
 
-    get_stock_boards_quote_cache().clear()
+    STOCK_BOARDS_QUOTE_CACHE.clear()
 
 
 def _patch_persistence_with_ths_entries(entries, cold_sources=None, origin="persistence"):

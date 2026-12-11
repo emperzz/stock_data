@@ -7,13 +7,11 @@ Refactor invariant:
   fetcher detail, not a public tag.
 - Fetcher `get_all_stocks(market=...)` accepts ONLY cn/hk/us.
   `csi` is a public tag, not a fetcher tag.
-- The conversion `csi -> cn` (A-shares only) happens in EXACTLY one
-  place: `persistence/stock_list.py` at the call site to
-  `fetcher.get_all_stocks(...)`. DB cache key stays `csi` for stability
-  with on-disk data.
+- The manager converts `csi -> cn` at the fetcher call boundary.
+  The database keeps `csi` as the cache key.
 """
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 import pytest
@@ -107,76 +105,27 @@ class TestFetcherMarketTag:
 
 
 class TestPersistenceMarketConversion:
-    """Layer 2 boundary: persistence converts public csi to internal cn
-    at the single call site to fetcher.get_all_stocks()."""
+    def test_persistence_calls_fetcher_with_cn_for_csi_market(self, tmp_db, monkeypatch):
+        from stock_data.data_provider.fetchers.zzshare_fetcher import ZzshareFetcher
+        from stock_data.data_provider.manager import DataFetcherManager
 
-    def test_persistence_calls_fetcher_with_cn_for_csi_market(self, tmp_db):
-        """When the public API asks for market=csi, the fetcher must be
-        called with market='cn' (not 'csi'). Verified by patching the
-        underlying SDK of whichever fetcher wins the failover and
-        asserting it was called.
-
-        Note (2026-07-03): Zzshare (P2) wins the failover over Akshare
-        (P3) for ``market=csi`` after the contract fix on
-        ``ZzshareFetcher.get_all_stocks`` — so we patch Zzshare's
-        ``stock_basic`` here. The csi→cn translation invariant we are
-        verifying is the same; only the proxy changed.
-        """
-        from unittest.mock import MagicMock
-
-        from stock_data.data_provider.manager import create_default_manager
-
-        manager = create_default_manager()
-        # Fake DataFrame must include ``ts_code`` — Zzshare's
-        # ``get_all_stocks`` extracts the bare code from ``ts_code``
-        # via ``ts_code.split(".")[0]`` and silently skips rows with
-        # missing ``ts_code``. Without it, Zzshare returns ``[]`` and
-        # the failover would correctly fall through to Akshare — which
-        # would still leave the csi→cn translation invariant untested
-        # (because Akshare doesn't see a "cn" arg in this codepath).
-        fake_df = pd.DataFrame(
-            {
-                "ts_code": ["600519.SH"],
-                "name": ["贵州茅台"],
-                "exchange": ["SSE"],
-            }
+        fake_api = Mock()
+        fake_api.stock_basic.return_value = pd.DataFrame(
+            {"ts_code": ["600519.SH"], "name": ["贵州茅台"], "exchange": ["SSE"]}
         )
+        monkeypatch.setattr(ZzshareFetcher, "_api", fake_api)
+        monkeypatch.setattr(ZzshareFetcher, "_init_attempted", True)
+        monkeypatch.setattr(ZzshareFetcher, "_init_ok", True)
 
-        # Inject a fake stock_basic into Zzshare's class-level _api so
-        # we don't need a live network. Skip the SDK init probe.
-        from stock_data.data_provider.fetchers.zzshare_fetcher import (
-            ZzshareFetcher,
-        )
+        fetcher = ZzshareFetcher()
+        manager = DataFetcherManager([fetcher])
+        with patch.object(fetcher, "get_all_stocks", wraps=fetcher.get_all_stocks) as fetch:
+            stocks, origin = stock_list.get_stock_list("csi", refresh=True, manager=manager)
 
-        fake_api = MagicMock()
-        fake_api.stock_basic = MagicMock(return_value=fake_df)
-        ZzshareFetcher._api = fake_api
-        ZzshareFetcher._init_attempted = True
-        ZzshareFetcher._init_ok = True
-
-        try:
-            # force refresh so we hit the upstream path
-            stocks, _origin = stock_list.get_stock_list("csi", refresh=True, manager=manager)
-            assert _origin == "ZzshareFetcher", (
-                f"Expected Zzshare (P2) to win the failover after the "
-                f"csi→cn contract fix, got {_origin!r}"
-            )
-            assert len(stocks) == 1
-            assert stocks[0]["code"] == "600519"
-            # Zzshare's if/elif used to reject 'cn' and silently return
-            # ``[]`` — verifying stock_basic was called proves both the
-            # csi→cn translation happened AND Zzshare now accepts 'cn'.
-            assert fake_api.stock_basic.called, (
-                "zzshare stock_basic was not called — "
-                "either the csi→cn translation did not happen, or "
-                "ZzshareFetcher rejected the 'cn' market tag"
-            )
-            call_args = fake_api.stock_basic.call_args
-            assert "exchange" in (call_args.kwargs or {})
-        finally:
-            ZzshareFetcher._api = None
-            ZzshareFetcher._init_attempted = False
-            ZzshareFetcher._init_ok = False
+        fetch.assert_called_once_with("cn")
+        fake_api.stock_basic.assert_called_once_with(exchange="ALL", list_status="L")
+        assert origin == "ZzshareFetcher"
+        assert [stock["code"] for stock in stocks] == ["600519"]
 
 
 # ============================================================================

@@ -8,7 +8,6 @@ Hosts every route under ``/stocks/...``:
   per-stock data surfaces
 """
 
-from datetime import date as _date
 from datetime import datetime
 from typing import Literal
 
@@ -18,29 +17,28 @@ from ...data_provider.core.types import RealtimeSource
 from ...data_provider.market_quotes import get_market_quotes
 from ...data_provider.persistence import stock_list, tick_daily
 from ...data_provider.utils.market_time import SHANGHAI_TZ as _CST
-from ...data_provider.utils.market_time import shanghai_today
 from ...data_provider.utils.normalize import code_to_exchange, market_tag, normalize_stock_code
 from ..cache import (
+    ANNOUNCEMENTS_CACHE,
+    BLOCK_TRADE_CACHE,
+    DIVIDEND_CACHE,
+    DRAGONTIGER_CACHE,
+    FINANCIAL_HISTORY_CACHE,
+    FINANCIAL_SNAPSHOT_CACHE,
+    FUND_FLOW_DAILY_CACHE,
+    FUND_FLOW_MINUTE_CACHE,
+    HOLDER_NUM_CACHE,
+    MAIN_BUSINESS_CACHE,
+    MARGIN_CACHE,
+    QUOTE_CACHE,
+    REPORTS_CACHE,
+    STOCK_INFO_CACHE,
+    STOCK_LIST_CACHE,
+    TICKS_CACHE,
     cache_endpoint,
     cached_lookup,
     cached_store,
-    get_announcements_cache,
-    get_block_trade_cache,
-    get_dividend_cache,
-    get_dragontiger_cache,
-    get_financial_history_cache,
-    get_financial_snapshot_cache,
-    get_fund_flow_cache,
-    get_fund_flow_daily_cache,
-    get_holder_num_cache,
     get_kline_cache,
-    get_main_business_cache,
-    get_margin_cache,
-    get_quote_cache,
-    get_reports_cache,
-    get_stock_info_cache,
-    get_stock_list_cache,
-    get_ticks_cache,
     make_announcements_cache_key,
     make_block_trade_cache_key,
     make_dividend_cache_key,
@@ -97,16 +95,11 @@ from ..schemas import (
 from ._router import router
 from .errors import map_errors
 from .helpers import (
-    _build_kline_data,
-    _expand_indicator_lookback,
-    _finalize_kline,
     _forbid_quote_params,
-    _format_date,
-    _maybe_merge_today_bar,
+    _load_kline,
     _parse_indicators_param,
     _period_to_freq,
     _reject_invalid_stock_code,
-    _validate_kline_window,
     get_manager,
 )
 
@@ -254,7 +247,7 @@ def _list_stocks_with_quote(manager, offset, limit, sort_by, sort_order):
 def _list_stocks_metadata_only(market, manager, offset, limit):
     """Path A: metadata only (current behavior)."""
     cache_key = make_stock_list_cache_key(market, offset, limit)
-    hit = cached_lookup(get_stock_list_cache, cache_key, "stock_list")
+    hit = cached_lookup(STOCK_LIST_CACHE, cache_key, "stock_list")
     if hit is not None:
         return hit
 
@@ -271,7 +264,7 @@ def _list_stocks_metadata_only(market, manager, offset, limit):
         )
         for s in page
     ]
-    cached_store(get_stock_list_cache, cache_key, rows)
+    cached_store(STOCK_LIST_CACHE, cache_key, rows)
     return rows
 
 
@@ -296,7 +289,7 @@ def _list_stocks_metadata_only(market, manager, offset, limit):
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_stock_info_cache(),
+    STOCK_INFO_CACHE,
     key_builder=lambda code: make_stock_info_cache_key(code),
     hit_label="stock_info",
 )
@@ -337,7 +330,7 @@ def get_stock_info(code: str = Path(max_length=20)) -> StockInfoResponse:
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_quote_cache(),
+    QUOTE_CACHE,
     key_builder=lambda request, stock_code: make_quote_cache_key(stock_code),
     hit_label="quote",
 )
@@ -390,9 +383,7 @@ def get_quote(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda code, period, start_date, end_date, adjust, indicators: get_kline_cache(
-        _period_to_freq(period)
-    ),
+    cache=lambda code, period, *args, **kwargs: get_kline_cache(_period_to_freq(period)),
     key_builder=lambda code, period, start_date, end_date, adjust, indicators: make_kline_cache_key(
         code,
         _period_to_freq(period),
@@ -428,38 +419,23 @@ def get_kline(
     """
     manager = get_manager()
     _reject_invalid_stock_code(code, endpoint_kind="kline", manager=manager)
-    freq = _period_to_freq(period)
-
-    is_a_share = market_tag(code) == "csi"
-    effective_end = end_date or (shanghai_today() if is_a_share else _date.today().isoformat())
-    _validate_kline_window(start_date, effective_end)
-    requested_indicators = _parse_indicators_param(indicators)
-    effective_start = _expand_indicator_lookback(
-        requested_indicators, start_date, freq, use_trade_calendar=is_a_share
-    )
-
-    df, source = manager.get_kline_data(
+    data, source = _load_kline(
         code,
-        start_date=effective_start,
-        end_date=effective_end,
-        frequency=freq,
-        adjust=adjust or None,
+        period,
+        start_date,
+        end_date,
+        indicators,
         asset="stock",
+        adjust=adjust or None,
+        manager=manager,
     )
-    # Merge BEFORE computing indicators: today's realtime bar must be part
-    # of the indicator window, not appended to an already-finished series.
-    df, _merged = _maybe_merge_today_bar(
-        df, code, end_date, freq, manager, asset="stock", adjust=adjust or None
-    )
-    df = _finalize_kline(df, requested_indicators, start_date=start_date)
     name = stock_list.get_stock_name(code, manager=manager)
 
-    records = df.to_dict("records")
     return StockHistoryResponse(
         code=normalize_stock_code(code),
         name=name,
         period=period,
-        data=[_build_kline_data(r, _format_date) for r in records],
+        data=data,
         source=source,
     )
 
@@ -485,7 +461,7 @@ def get_kline(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_dragontiger_cache(),
+    DRAGONTIGER_CACHE,
     key_builder=lambda stock_code, trade_date: make_dragon_tiger_cache_key(stock_code, trade_date),
     hit_label="dragontiger",
 )
@@ -547,7 +523,7 @@ def get_dragon_tiger(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_margin_cache(),
+    MARGIN_CACHE,
     key_builder=lambda stock_code, page_size: make_margin_cache_key(stock_code, page_size),
     hit_label="margin",
 )
@@ -582,7 +558,7 @@ def get_margin(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_block_trade_cache(),
+    BLOCK_TRADE_CACHE,
     key_builder=lambda stock_code, page_size: make_block_trade_cache_key(stock_code, page_size),
     hit_label="block_trade",
 )
@@ -622,7 +598,7 @@ def get_block_trade(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_holder_num_cache(),
+    HOLDER_NUM_CACHE,
     key_builder=lambda stock_code, page_size: make_holder_num_cache_key(stock_code, page_size),
     hit_label="holder_num",
 )
@@ -657,7 +633,7 @@ def get_holder_num(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_dividend_cache(),
+    DIVIDEND_CACHE,
     key_builder=lambda stock_code, page_size: make_dividend_cache_key(stock_code, page_size),
     hit_label="dividend",
 )
@@ -720,7 +696,7 @@ def get_tick_trades(
         raise ValueError(f"date must not be later than today ({today_str})")
 
     cache_key = make_ticks_cache_key(stock_code, qdate, today_str)
-    cached = cached_lookup(get_ticks_cache, cache_key, "ticks")
+    cached = cached_lookup(TICKS_CACHE, cache_key, "ticks")
     if cached is not None:
         return cached
 
@@ -741,7 +717,7 @@ def get_tick_trades(
         ticks=[TickTrade(**t) for t in res.ticks],
         source=res.source,
     )
-    cached_store(get_ticks_cache, cache_key, response)
+    cached_store(TICKS_CACHE, cache_key, response)
     return response
 
 
@@ -828,7 +804,7 @@ def _fin_query_date(value: str | None, param: str) -> str | None:
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_financial_snapshot_cache(),
+    FINANCIAL_SNAPSHOT_CACHE,
     key_builder=lambda stock_code: make_financial_snapshot_cache_key(stock_code),
     hit_label="financial_snapshot",
 )
@@ -861,7 +837,7 @@ def get_financials(stock_code: str = Path(max_length=20)) -> FinancialSnapshotRe
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_financial_history_cache(),
+    FINANCIAL_HISTORY_CACHE,
     key_builder=lambda stock_code, start_date, end_date: make_financial_history_cache_key(
         stock_code, start_date, end_date
     ),
@@ -914,7 +890,7 @@ def get_financials_history(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_main_business_cache(),
+    MAIN_BUSINESS_CACHE,
     key_builder=lambda stock_code, category, report_date: make_main_business_cache_key(
         stock_code, category, report_date
     ),
@@ -989,7 +965,7 @@ def get_business_composition(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_fund_flow_cache(),
+    FUND_FLOW_MINUTE_CACHE,
     key_builder=lambda stock_code: make_fund_flow_cache_key(stock_code),
     hit_label="fund_flow",
 )
@@ -1024,7 +1000,7 @@ def get_fund_flow(stock_code: str = Path(max_length=20)) -> FundFlowResponse:
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_fund_flow_daily_cache(),
+    FUND_FLOW_DAILY_CACHE,
     key_builder=lambda stock_code: make_fund_flow_daily_cache_key(stock_code),
     hit_label="fund_flow_daily",
 )
@@ -1063,7 +1039,7 @@ def get_fund_flow_daily(stock_code: str = Path(max_length=20)) -> FundFlowRespon
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_reports_cache(),
+    REPORTS_CACHE,
     key_builder=lambda stock_code, max_pages: make_reports_cache_key(stock_code, max_pages),
     hit_label="reports",
 )
@@ -1126,7 +1102,7 @@ def get_report_pdf(
 )
 @map_errors
 @cache_endpoint(
-    cache_fn=lambda *args, **kwargs: get_announcements_cache(),
+    ANNOUNCEMENTS_CACHE,
     key_builder=lambda stock_code, page_size: make_announcements_cache_key(stock_code, page_size),
     hit_label="announcements",
 )

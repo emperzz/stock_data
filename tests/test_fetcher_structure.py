@@ -117,10 +117,8 @@ class TestAkshareFetcher:
         assert not hasattr(fetcher, "get_concept_board_stocks")
         assert not hasattr(fetcher, "get_industry_board_stocks")
 
-    def test_index_methods_exist(self, fetcher):
+    def test_index_realtime_quote_exists(self, fetcher):
         assert hasattr(fetcher, "get_index_realtime_quote")
-        assert hasattr(fetcher, "get_index_historical")
-        assert hasattr(fetcher, "get_index_intraday")
 
 
 # ====================================================================
@@ -228,9 +226,8 @@ class TestYfinanceFetcher:
         assert fetcher._map_adjust("qfq") == "qfq"
         assert fetcher._map_adjust("hfq") == "qfq"
 
-    def test_index_methods_exist(self, fetcher):
+    def test_index_realtime_quote_exists(self, fetcher):
         assert hasattr(fetcher, "get_index_realtime_quote")
-        assert hasattr(fetcher, "get_index_historical")
 
 
 # ====================================================================
@@ -335,9 +332,6 @@ class TestTushareFetcher:
         TushareFetcher._init_ok = False
         TushareFetcher._api = None
         assert fetcher.is_available() is False
-
-    def test_index_methods_exist(self, fetcher):
-        assert hasattr(fetcher, "get_index_historical")
 
 
 # ====================================================================
@@ -811,72 +805,17 @@ class TestMyquantFetcher:
         assert fetcher.get_all_stocks("hk") == []
         assert fetcher.get_all_stocks("us") == []
 
-    def test_intraday_data_without_token_returns_none(self, fetcher_no_token):
-        assert fetcher_no_token.get_intraday_data("600519", period="5") is None
-
-    def test_intraday_data_unsupported_1min_raises(self, fetcher):
+    def test_stock_minute_history_wraps_upstream_error_for_failover(self, fetcher, monkeypatch):
         from stock_data.data_provider.base import DataFetchError
 
-        with pytest.raises(DataFetchError, match="intraday does not support period"):
-            fetcher.get_intraday_data("600519", period="1")
+        gm_api = pytest.importorskip("gm.api")
 
-    def test_intraday_data_uses_myquant(self, fetcher, monkeypatch):
-        """Stock intraday minute line routes through myquant when token is set."""
-        pytest.importorskip("gm")
-        import pandas as pd
-
-        def fake_history(*_args, **_kwargs):
-            return pd.DataFrame(
-                {
-                    "symbol": ["SHSE.600519"] * 3,
-                    "frequency": ["300s"] * 3,
-                    "open": [1700.0, 1705.0, 1710.0],
-                    "close": [1705.0, 1710.0, 1715.0],
-                    "high": [1708.0, 1712.0, 1717.0],
-                    "low": [1698.0, 1702.0, 1708.0],
-                    "amount": [1e8, 1.1e8, 1.2e8],
-                    "volume": [1e5, 1.1e5, 1.2e5],
-                    "bob": pd.to_datetime(
-                        [
-                            "2024-01-15 09:35:00",
-                            "2024-01-15 09:40:00",
-                            "2024-01-15 09:45:00",
-                        ]
-                    ),
-                    "eob": pd.to_datetime(
-                        [
-                            "2024-01-15 09:40:00",
-                            "2024-01-15 09:45:00",
-                            "2024-01-15 09:50:00",
-                        ]
-                    ),
-                }
-            )
-
-        monkeypatch.setattr("gm.api.history", fake_history, raising=False)
-        df = fetcher.get_intraday_data("600519", period="5")
-        assert df is not None
-        # time column derived from 'bob', formatted as HH:MM:SS
-        assert "time" in df.columns
-        assert list(df["time"]) == ["09:35:00", "09:40:00", "09:45:00"]
-        for col in ("open", "high", "low", "close", "volume", "amount"):
-            assert col in df.columns
-        # No 'code' / 'symbol' / 'frequency' / 'eob' noise in the response
-        assert "symbol" not in df.columns
-        assert "frequency" not in df.columns
-        assert "eob" not in df.columns
-        assert "bob" not in df.columns
-
-    def test_intraday_data_swallow_errors_returns_none(self, fetcher, monkeypatch):
-        """gm.api exceptions are logged with exc_info and return None (akshare pattern)."""
-        pytest.importorskip("gm")
-        import gm.api  # noqa: F401  -- ensure module exists
-
-        def boom(*_args, **_kwargs):
+        def fail_history(**kwargs):
             raise RuntimeError("upstream is down")
 
-        monkeypatch.setattr("gm.api.history", boom, raising=False)
-        assert fetcher.get_intraday_data("600519", period="5") is None
+        monkeypatch.setattr(gm_api, "history", fail_history)
+        with pytest.raises(DataFetchError, match="upstream is down"):
+            fetcher.get_kline_data("600519", "2024-01-15", "2024-01-16", "5", asset="stock")
 
     def test_index_historical_without_token_raises(self, fetcher_no_token):
         """P2-3: SDK unavailable must raise ``DataFetchError``, not return None.
@@ -923,15 +862,3 @@ class TestMyquantFetcher:
 
         with pytest.raises(DataFetchError, match="index does not support frequency"):
             fetcher.get_index_historical("000300", "2024-01-01", "2024-01-31", "5")
-
-    def test_index_intraday_unsupported_1min_raises(self, fetcher):
-        from stock_data.data_provider.base import DataFetchError
-
-        with pytest.raises(DataFetchError, match="index intraday does not support"):
-            fetcher.get_index_intraday("000300", period="1")
-
-    def test_index_intraday_non_csi_raises(self, fetcher):
-        from stock_data.data_provider.base import DataFetchError
-
-        with pytest.raises(DataFetchError, match="Myquant does not support"):
-            fetcher.get_index_intraday("HSI", period="5")

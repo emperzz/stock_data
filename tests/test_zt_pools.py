@@ -12,9 +12,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from stock_data.api.cache import (
-    get_dragontiger_cache,
-    get_pools_cache,
-    get_quote_cache,
+    DRAGONTIGER_CACHE,
+    POOLS_CACHE,
+    QUOTE_CACHE,
 )
 from stock_data.api.routes import reset_manager
 
@@ -31,9 +31,9 @@ def reset_state_and_caches():
     """
     reset_manager()
     for cache in (
-        get_pools_cache(),
-        get_quote_cache(),
-        get_dragontiger_cache(),
+        POOLS_CACHE,
+        QUOTE_CACHE,
+        DRAGONTIGER_CACHE,
     ):
         cache.clear()
     yield

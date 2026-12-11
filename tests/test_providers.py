@@ -1,8 +1,7 @@
 """
 Tests for individual provider fetchers - directly testing each provider's internal APIs.
 
-Each fetcher's _fetch_raw_data, _normalize_data, get_realtime_quote, and
-get_stock_name should be tested in isolation, NOT through the manager or server.
+These tests exercise fetchers directly, alongside separate manager routing tests.
 
 Note: These tests make real API calls to external services (yfinance, akshare, baostock, tushare).
 Due to rate limiting, some tests may fail intermittently. The ``@pytest.mark.live_network``
@@ -534,16 +533,6 @@ class TestTushareFetcher:
         if result is not None:
             assert result.code == "600519"
 
-    def test_get_stock_name(self, fetcher):
-        """Test get_stock_name."""
-        if not fetcher.is_available():
-            pytest.skip("TUSHARE_TOKEN not set or invalid")
-
-        name = fetcher.get_stock_name("600519")
-        if name is not None:
-            assert isinstance(name, str)
-            assert len(name) > 0
-
     def test_fetch_csi_index(self, fetcher):
         """Test _fetch_raw_data for CSI 300 index."""
         if not fetcher.is_available():
@@ -759,46 +748,18 @@ class TestDataFetcherManager:
         assert len(df) > 0
 
 
-class TestAkshareFetcherIntraday:
-    """Tests for AkshareFetcher.get_intraday_data()."""
-
-    @pytest.fixture
-    def fetcher(self):
+class TestAkshareMinuteKline:
+    @pytest.mark.parametrize(("period", "adjust"), [("5", ""), ("5", "qfq"), ("60", "")])
+    def test_stock_minute_history(self, period, adjust):
         from stock_data.data_provider.fetchers.akshare import AkshareFetcher
 
-        return AkshareFetcher()
-
-    def test_get_intraday_5m(self, fetcher):
-        """Test get_intraday_data for 5-minute period."""
-        df = fetcher.get_intraday_data("000001", period="5", adjust="")
-        assert df is not None
-        assert len(df) > 0
-        assert "time" in df.columns
-        assert "close" in df.columns
-        assert "volume" in df.columns
-
-    def test_get_intraday_5m_with_adjust(self, fetcher):
-        """Test get_intraday_data for 5-minute period with qfq."""
-        df = fetcher.get_intraday_data("000001", period="5", adjust="qfq")
-        assert df is not None
-        assert len(df) > 0
-
-    def test_get_intraday_60m(self, fetcher):
-        """Test get_intraday_data for 60-minute period."""
-        df = fetcher.get_intraday_data("600519", period="60", adjust="")
-        assert df is not None
-        assert len(df) > 0
-
-    def test_get_intraday_normalized_columns(self, fetcher):
-        """Test normalized columns: time, open, high, low, close, volume, amount."""
-        df = fetcher.get_intraday_data("000001", period="5", adjust="")
-        expected_cols = {"time", "open", "high", "low", "close", "volume", "amount"}
-        assert set(df.columns) == expected_cols
-
-    def test_get_intraday_returns_none_for_unsupported_market(self, fetcher):
-        """Test get_intraday_data returns None for US stock."""
-        df = fetcher.get_intraday_data("AAPL", period="5", adjust="")
-        assert df is None
+        end = datetime.now().date()
+        start = end - timedelta(days=5)
+        df = AkshareFetcher().get_kline_data(
+            "000001", start.isoformat(), end.isoformat(), period, adjust, asset="stock"
+        )
+        assert not df.empty
+        assert {"date", "open", "high", "low", "close", "volume", "amount"} <= set(df.columns)
 
 
 class TestZhituFetcherIntraday:

@@ -112,7 +112,7 @@ def routed(app, tmp_db, monkeypatch):
     monkeypatch.setattr(fuyao, "shanghai_today", lambda: "2026-12-11")
     monkeypatch.setattr(calendar, "shanghai_today", lambda: "2026-12-11")
     monkeypatch.setenv("ENABLE_API_CACHE", "false")
-    cache.get_stock_list_cache().clear()
+    cache.STOCK_LIST_CACHE.clear()
     monkeypatch.setattr(stock_list, "_refresh_tracker", DailyRefreshTracker())
 
     def empty(cls, endpoint):

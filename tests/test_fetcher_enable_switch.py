@@ -19,7 +19,7 @@ class TestSourceSlug:
         assert source_slug("ThsFetcher") == "ths"
 
     def test_keeps_multiword_name_as_one_token(self):
-        """EastMoneyFetcher → eastmoney (the existing _derive_slug contract).
+        """EastMoneyFetcher → eastmoney (the source slug contract).
 
         This is the name that must match the EASTMONEY_PRIORITY env prefix,
         so "east_money" would break the symmetry the switch relies on.
@@ -219,7 +219,7 @@ class TestDisabledSourceError:
         assert "ZHITU_ENABLED" in str(exc.value)
 
     def test_with_source_reports_disabled(self, monkeypatch):
-        """Board routing goes through _with_source, which has its own lookup.
+        """Board routing through _with_source reports the same disabled source.
 
         Board endpoints are where this matters most: they ignore priority
         entirely, so "disabled" is the only signal available.

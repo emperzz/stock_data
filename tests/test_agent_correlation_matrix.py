@@ -30,10 +30,9 @@ def _reset_state():
     """
     from stock_data.api import cache as _cache
 
-    for name in ("get_quote_cache", "get_history_cache", "get_kline_cache"):
-        c = getattr(_cache, name, None)
-        if c is not None and hasattr(c, "clear"):
-            c.clear()
+    _cache.QUOTE_CACHE.clear()
+    for frequency in ("d", "w", "m", "1"):
+        _cache.get_kline_cache(frequency).clear()
     try:
         from stock_data.data_provider.manager import reset_manager
 
