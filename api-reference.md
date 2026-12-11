@@ -223,6 +223,16 @@ in the **Response (without `indicators`)** block; pass
 `?period=1m|5m|15m|30m|60m` (the period param replaces the legacy
 `/intraday` route, which was removed when the K-line API was unified).
 
+After the existing candidates fail, fuyao can serve A-share daily, weekly
+and monthly bars, including Beijing-listed stocks. It sends unadjusted
+prices by default and supports `qfq` and `hfq`. The effective request
+window, including indicator lookback, must fit within ten years. Weekly
+and monthly bars are dated at the end of their period and are included
+only when that date falls in the requested window. Volume is in shares
+and amount is in yuan. Missing per-bar change percentages are `null`.
+A successful fallback reports `source: "FuyaoFetcher"`.
+[fuyao stock prices](https://fuyao.aicubes.cn/docs/api-reference/prices/)
+
 ---
 
 ### Get Realtime Quote
@@ -248,6 +258,14 @@ GET /api/v1/stocks/{code}/quote
   "amount": 2087654321.0
 }
 ```
+
+The last A-share quote candidate is fuyao. Its snapshot supplies the
+latest price, change amount and percentage, open, high, low, previous
+close, volume in shares and amount in yuan.
+Unavailable valuation, market cap, limit-price and turnover-rate fields
+are `null`. A successful fallback reports `source: "FuyaoFetcher"`.
+The snapshot readiness timestamp is upstream metadata.
+[fuyao stock snapshots](https://fuyao.aicubes.cn/docs/api-reference/prices/#行情快照)
 
 **400 contract** (post-2026-07-23): the route raises 400 via
 `_reject_invalid_stock_code` (`api/routes/helpers.py`) when
@@ -451,6 +469,11 @@ GET /api/v1/indices/{index_code}/quote
 }
 ```
 
+For standard A-share indices, fuyao is also the last quote candidate and
+reports `source: "FuyaoFetcher"`. Index and stock routes resolve their own
+symbols. For example, the index route queries `000001.SH` for 上证指数, and
+the stock route queries `000001.SZ` for 平安银行.
+
 #### Index Historical K-line
 
 ```bash
@@ -464,6 +487,13 @@ GET /api/v1/indices/{index_code}/kline?period=daily&start_date=2026-08-01&end_da
 | `start_date` | string | **required** | Start date (YYYY-MM-DD) — lower bound of the response window (same semantics as `/stocks/{code}/kline`). |
 | `end_date` | string | null | End date (YYYY-MM-DD), defaults to today |
 | `indicators` | string | null | Comma-separated list of technical indicators to attach (see [Technical Indicators](#technical-indicators)). Same semantics as `/stocks/{code}/kline`. |
+
+fuyao contributes unadjusted daily bars for standard A-share indices only.
+The effective window, including indicator lookback, must fit between
+Shanghai's current date and the same local date five years earlier.
+The existing chains serve other index periods and the Hong Kong and US
+markets. fuyao requires `FUYAO_TOKEN`, and `FUYAO_ENABLED=false` disables it.
+[fuyao index prices and snapshots](https://fuyao.aicubes.cn/docs/api-reference/a-share-index/)
 
 #### Index Intradaday (Minute-Level)
 
@@ -545,8 +575,16 @@ exchanges are represented. The upstream reports the end of pagination with
 a short page and supplies no total for comparison. The adapter excludes
 records with a future listing date or a past end or last trading date
 when supplied. Beijing codes are returned as supplied, including the
-`920xxx` series. The `include_quote=true` path uses its realtime snapshot
-providers.
+`920xxx` series.
+
+For `include_quote=true`, fuyao follows the existing A-share snapshot
+providers. It validates the reported total, identities, order and
+Shanghai session readiness across every upstream page before the shared
+session cache can reuse the result. Page readiness times can differ.
+Stock rows without a latest price are omitted, and names come from
+cached stock metadata when available. Sorting and client pagination
+apply to the assembled priced quotes. The row source is `"FuyaoFetcher"`
+when its snapshot serves the request.
 
 **Cached data location:** `stock_data/stock_cache.db` (SQLite). Override via `STOCK_CACHE_DB_PATH` environment variable. See [Persistence](README.md#persistence-on-disk-sqlite-store) in the README.
 

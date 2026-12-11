@@ -8,7 +8,8 @@ from datetime import date as _date
 from fastapi import HTTPException, Path, Query, Request
 
 from ...data_provider.fetchers.index_symbols import get_all_indices
-from ...data_provider.utils.normalize import index_market_tag
+from ...data_provider.utils.market_time import shanghai_today
+from ...data_provider.utils.normalize import index_market_tag, normalize_stock_code
 from ..cache import (
     cache_endpoint,
     get_index_quote_cache,
@@ -41,6 +42,7 @@ from .helpers import (
     _period_to_freq,
     _reject_non_index_code,
     _resolve_index_name,
+    _validate_kline_window,
     get_manager,
 )
 
@@ -133,6 +135,7 @@ def get_index_quote(
             end_date,
             adjust or None,
             _parse_indicators_param(indicators),
+            asset="index",
         )
     ),
     hit_label="index_kline",
@@ -172,14 +175,13 @@ def get_index_kline(
 
     freq = _period_to_freq(period)
 
+    is_a_share = index_market_tag(index_code) == "csi"
+    effective_end = end_date or (shanghai_today() if is_a_share else _date.today().isoformat())
+    _validate_kline_window(start_date, effective_end)
     requested_indicators = _parse_indicators_param(indicators)
     effective_start = _expand_indicator_lookback(
-        requested_indicators,
-        start_date,
-        freq,
-        use_trade_calendar=index_market_tag(index_code) == "csi",
+        requested_indicators, start_date, freq, use_trade_calendar=is_a_share
     )
-    effective_end = end_date or _date.today().isoformat()
 
     manager = get_manager()
     df, source = manager.get_kline_data(
@@ -198,7 +200,7 @@ def get_index_kline(
 
     records = df.to_dict("records")
     return IndexHistoryResponse(
-        code=index_code,
+        code=normalize_stock_code(index_code),
         name=index_name,
         period=period,
         data=[_build_kline_data(r, _format_date) for r in records],

@@ -447,6 +447,8 @@ def make_kline_cache_key(
     end_date: str | None,
     adjust: str | None,
     indicators: list[str],
+    *,
+    asset: str = "stock",
 ) -> str:
     """Stable cache key for /kline responses per spec §5.4.
 
@@ -455,7 +457,7 @@ def make_kline_cache_key(
     are unreachable from the new contract and will TTL-expire naturally.
     """
     return (
-        f"kline:{code}:{frequency}:{start_date or ''}:"
+        f"kline:{asset}:{code}:{frequency}:{start_date or ''}:"
         f"{end_date or ''}:{adjust or ''}:{','.join(sorted(indicators))}"
     )
 

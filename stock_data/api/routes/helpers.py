@@ -34,7 +34,8 @@ from ...data_provider.indicators.registry import estimate_lookback
 from ...data_provider.indicators.types import IndicatorKey
 from ...data_provider.persistence import stock_list
 from ...data_provider.persistence.trade_calendar import get_trade_date_before, is_trade_date
-from ...data_provider.utils.normalize import is_index_code, market_tag
+from ...data_provider.utils.market_time import shanghai_today
+from ...data_provider.utils.normalize import index_market_tag, is_index_code, market_tag
 from ..schemas import IndexQuote, KLineData
 
 logger = logging.getLogger(__name__)
@@ -257,6 +258,14 @@ def _parse_indicators_param(indicators: str | None) -> list[str]:
     return out
 
 
+def _validate_kline_window(start_date: str, end_date: str) -> None:
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if start.isoformat() != start_date or end.isoformat() != end_date:
+        raise ValueError("K-line dates must use YYYY-MM-DD")
+    if start > end:
+        raise ValueError("start_date must be on or before end_date")
+
+
 def _expand_indicator_lookback(
     requested_indicators: list[str],
     start_date: str,
@@ -381,7 +390,8 @@ def _maybe_merge_today_bar(
     if asset == "stock" and market_tag(code) != "csi":
         return df, False
 
-    today_str = date.today().isoformat()
+    market = index_market_tag(code) if asset == "index" else market_tag(code)
+    today_str = shanghai_today() if market == "csi" else date.today().isoformat()
     effective_end = end_date or today_str
 
     # 3. end_date must include today
@@ -420,7 +430,7 @@ def _maybe_merge_today_bar(
         logger.debug(f"[maybe_merge_today_bar] quote fetch failed for {code}: {e}")
         return df, False
 
-    if quote is None:
+    if quote is None or getattr(quote, "can_supply_today_bar", True) is False:
         return df, False
 
     # 7. Reject a degenerate OHLC rather than padding it with zeros. This bar

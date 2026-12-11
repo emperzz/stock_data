@@ -50,6 +50,7 @@ class RealtimeSource(Enum):
     TENCENT = "tencent"
     ZZSHARE = "zzshare"
     MYQUANT = "myquant"
+    FUYAO = "FuyaoFetcher"
     FALLBACK = "fallback"
 
 
@@ -98,6 +99,9 @@ class UnifiedRealtimeQuote:
     pb_ratio: float | None = None
     total_mv: float | None = None
     circ_mv: float | None = None
+
+    # Providers can exclude a prior-session or preopen quote from today's K-line.
+    can_supply_today_bar: bool = True
 
 
 class CircuitBreaker:

@@ -104,9 +104,10 @@ def _validate_manifest_invariants(app: FastAPI) -> None:
         return any(hasattr(cls, method_name) for cls in fetcher_classes)
 
     for func, meta in REGISTRY.items():
-        if meta.fetcher_method is not None and not _method_exists_anywhere(meta.fetcher_method):
-            logger.warning(
-                f"[explorer/sanity] {func.__qualname__} declares "
-                f"fetcher_method={meta.fetcher_method!r}, but no fetcher class has "
-                f"such attribute. Stage 2 testing for this endpoint will fail."
-            )
+        for method in (meta.fetcher_method, *meta.fetcher_methods.values()):
+            if method is not None and not _method_exists_anywhere(method):
+                logger.warning(
+                    f"[explorer/sanity] {func.__qualname__} declares "
+                    f"fetcher_method={method!r}, but no fetcher class has "
+                    f"such attribute. Stage 2 testing for this endpoint will fail."
+                )

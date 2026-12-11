@@ -287,12 +287,10 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
         # Determine method name: endpoint-level override > capability default.
         # Per-fetcher overrides (e.g. Zhitu's intraday method) are applied
         # *inside* the candidate-class loop below.
-        if meta.fetcher_method is not None:
-            method_name = meta.fetcher_method
-        else:
-            method_name = CAPABILITY_TO_METHOD.get(cap)
-            if method_name is None:
-                continue  # capability has no mapped method
+        override = meta.fetcher_methods.get(cap_name, meta.fetcher_method)
+        method_name = override or CAPABILITY_TO_METHOD.get(cap)
+        if method_name is None:
+            continue  # capability has no mapped method
 
         candidates: list[tuple[str, type[BaseFetcher], BaseFetcher | None]] = [
             (name, type(fetcher), fetcher)
@@ -310,9 +308,8 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
         # overrides (one-off cases like Zhitu's intraday, where one
         # outlier fetcher implements a capability via a different
         # method name than the rest of the failover chain).
-        endpoint_method_override = meta.fetcher_method is not None
         for fetcher_name, fetcher_cls, instance in candidates:
-            if endpoint_method_override:
+            if override is not None:
                 # Endpoint-level override applies uniformly — skip the
                 # per-fetcher resolver entirely.
                 effective_method = method_name
@@ -337,6 +334,12 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
                     # override — leave the row off this endpoint (matches
                     # the pre-override behavior).
                     continue
+
+            if (
+                effective_method == "get_realtime_quotes"
+                and getattr(fetcher_cls, effective_method, None) is BaseFetcher.get_realtime_quotes
+            ):
+                continue  # the base method cannot supply all-market snapshots
 
             # Use the registered instance if available (already initialized);
             # otherwise instantiate a fresh one to query is_available() /
@@ -386,12 +389,24 @@ def _resolve_fetchers(meta, manager) -> list[dict]:
             available = bool(instance.is_available()) and instance.is_enabled()
             reason = None if available else instance.unavailable_reason()
 
+            signature = _reflect_signature(method)
+            if effective_method == "get_kline_data" and cap in (
+                DataCapability.STOCK_KLINE,
+                DataCapability.INDEX_KLINE,
+            ):
+                # Direct diagnostics should default to the same asset as this route.
+                for parameter in signature:
+                    if parameter["name"] == "asset":
+                        parameter["default"] = (
+                            "index" if cap == DataCapability.INDEX_KLINE else "stock"
+                        )
+
             entries[key] = {
                 "name": fetcher_name,
                 "method": effective_method,
                 "priority": instance.priority,
                 "capabilities": [cap_name],
-                "signature": _reflect_signature(method),
+                "signature": signature,
                 "available": available,
                 "reason": reason,
             }

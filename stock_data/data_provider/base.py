@@ -695,6 +695,10 @@ class BaseFetcher(ABC):
             return False
         return period in ("d", "w", "m", "1", "5", "15", "30", "60")
 
+    def supports_kline_window(self, start_date: str, end_date: str, asset: str) -> bool:
+        """Check provider-specific limits on the effective K-line dates."""
+        return True
+
     def supports_quote(self, market: str) -> bool:
         """Return True iff this fetcher can serve realtime quote for ``market``.
 

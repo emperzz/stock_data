@@ -40,6 +40,9 @@ class EndpointMeta:
     /api/v1/dragon-tiger declares DRAGON_TIGER but calls
     get_daily_dragon_tiger, not the default get_dragon_tiger).
 
+    `fetcher_methods` optionally overrides individual capability methods on
+    an endpoint that advertises multiple capabilities.
+
     `depends_on` (optional): for composite (agent) endpoints, declares which
     other endpoints / internal calls this one composes. Each item is either an
     endpoint path (starts with "/") — drawn as a composed-of graph edge — or
@@ -54,6 +57,7 @@ class EndpointMeta:
     capabilities: list[str] = field(default_factory=list)
     fetcher_method: str | None = None
     depends_on: list[str] | None = None
+    fetcher_methods: dict[str, str] = field(default_factory=dict)
 
 
 def endpoint_meta(
@@ -63,6 +67,7 @@ def endpoint_meta(
     capabilities: list[str] | None = None,
     fetcher_method: str | None = None,
     depends_on: list[str] | None = None,
+    fetcher_methods: dict[str, str] | None = None,
 ) -> Callable:
     """装饰器,把 EndpointMeta 存到 REGISTRY[func]。"""
     meta = EndpointMeta(
@@ -71,6 +76,7 @@ def endpoint_meta(
         capabilities=list(capabilities) if capabilities else [],
         fetcher_method=fetcher_method,
         depends_on=list(depends_on) if depends_on else None,
+        fetcher_methods=dict(fetcher_methods or {}),
     )
 
     def deco(func: Callable) -> Callable:

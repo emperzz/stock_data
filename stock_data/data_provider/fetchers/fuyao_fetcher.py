@@ -1,4 +1,4 @@
-"""fuyao REST adapter for A-share reference data, financial history, boards and news.
+"""fuyao REST adapter for A-share prices, reference data, financials, boards and news.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
@@ -13,6 +13,11 @@ calendar years per request. Ticker metadata uses offset pagination, with up
 to 10,000 rows per page. The response timestamp can vary between pages.
 The three limit pools require a Shanghai-midnight trading date. Their timestamps
 describe data readiness and may differ between pages for the same trading date.
+A-share stocks support daily, weekly and monthly bars, with explicit adjustment
+and a ten-year request window. Standard A-share indices support unadjusted daily
+bars within the last five Shanghai calendar years. Stock snapshots paginate the
+code table when no symbol is supplied. A page timestamp describes readiness, and
+individual quotes can lack a price or other fields.
 """
 
 import math
@@ -20,19 +25,25 @@ import os
 import re
 from datetime import date, datetime, time, timedelta
 
+import pandas as pd
 import requests
 
-from ..base import BaseFetcher, DataCapability, DataFetchError
-from ..core.types import safe_float, safe_int
+from ..base import STANDARD_COLUMNS, BaseFetcher, DataCapability, DataFetchError
+from ..core.types import RealtimeSource, UnifiedRealtimeQuote, safe_float, safe_int
 from ..persistence import board, trade_calendar
-from ..utils.market_time import SHANGHAI_TZ, shanghai_today
+from ..utils.market_time import A_SHARE_AUCTION_OPEN, SHANGHAI_TZ, shanghai_today
 from ..utils.normalize import code_to_exchange, normalize_stock_code
 from ..utils.url_helpers import source_domain
+from .index_symbols import CSI_INDEX_MAP
 
 _STOCK_NEWS_URL = "https://fuyao.aicubes.cn/api/news/stock/timeline-list"
 _FLASH_URL = "https://fuyao.aicubes.cn/api/news/flash/list"
 _NOTICE_URL = "https://fuyao.aicubes.cn/api/news/notice/list"
 _INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
+_STOCK_PRICES_URL = "https://fuyao.aicubes.cn/api/a-share/prices"
+_SNAPSHOT_PAGE_SIZE = 1000
+_KLINE_INTERVALS = {"d": "1d", "w": "1w", "m": "1mo"}
+_KLINE_ADJUSTMENTS = {"": "none", "qfq": "forward", "hfq": "backward"}
 _INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements"
 _SPECIAL_DATA_URL = "https://fuyao.aicubes.cn/api/a-share/special-data"
 _LIMIT_POOL_PATHS = {"zt": "limit-up-pool", "dt": "limit-down-pool", "zbgc": "limit-break-pool"}
@@ -65,13 +76,17 @@ _FINANCIAL_AMOUNTS = {
 _A_SHARE_HISTORY_START = date(1990, 1, 1)
 
 
-def _local_date(timestamp_ms: int) -> date:
+def _market_datetime(timestamp_ms: object) -> datetime:
     if type(timestamp_ms) is not int:
         raise DataFetchError("fuyao returned an invalid market timestamp")
     try:
-        return datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).date()
+        return datetime.fromtimestamp(timestamp_ms / 1000, SHANGHAI_TZ)
     except (OverflowError, OSError, ValueError):
         raise DataFetchError("fuyao returned an invalid market timestamp") from None
+
+
+def _local_date(timestamp_ms: object) -> date:
+    return _market_datetime(timestamp_ms).date()
 
 
 def _shanghai_midnight_ms(day: date) -> int:
@@ -296,6 +311,48 @@ def _number(item: dict, field: str) -> int | float:
     return value
 
 
+def _years_after(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:  # February 29 in a non-leap target year
+        return day.replace(year=day.year + years, day=28)
+
+
+def _supports_price_window(start: date, end: date, today: date, asset: str) -> bool:
+    if start > end or start > today:
+        return False
+    if asset == "index":
+        return _years_after(today, -5) <= start and end <= today
+    # The inclusive end is sent as the last millisecond of that date.
+    return end < _years_after(start, 10)
+
+
+def _price_bars(
+    items: list, start: date, end: date, *, require_turnover: bool = False
+) -> dict[str, dict]:
+    bars = {}
+    for item in items:
+        day = _local_date(item.get("date_ms") if isinstance(item, dict) else None)
+        if not start <= day <= end:
+            continue
+        key = day.isoformat()
+        if key in bars:
+            raise DataFetchError("fuyao returned duplicate K-line dates")
+        amount = None
+        if require_turnover or item.get("turnover") is not None:
+            amount = _number(item, "turnover")
+        bars[key] = {
+            "date": key,
+            "open": _number(item, "open_price"),
+            "high": _number(item, "high_price"),
+            "low": _number(item, "low_price"),
+            "close": _number(item, "close_price"),
+            "volume": _number(item, "volume"),
+            "amount": amount,
+        }
+    return bars
+
+
 def _stock_thscode(symbol: str) -> str:
     code = normalize_stock_code(symbol)
     exchange = code_to_exchange(code)
@@ -306,6 +363,50 @@ def _stock_thscode(symbol: str) -> str:
     if symbol.strip().upper() not in aliases:
         raise ValueError(f"Stock exchange does not match the code: {symbol!r}")
     return thscode
+
+
+def _stock_price_symbol(symbol: str) -> str:
+    try:
+        return _stock_thscode(symbol)
+    except ValueError as exc:
+        raise DataFetchError("fuyao requires an A-share stock code") from exc
+
+
+def _index_price_symbol(code: str) -> str:
+    index = CSI_INDEX_MAP.get(normalize_stock_code(code))
+    if index is None:
+        raise DataFetchError("fuyao requires a standard A-share index code")
+    exchange, ticker = index[0].split(".")
+    return f"{ticker}.{exchange.upper()}"
+
+
+def _snapshot_quote(
+    item: object, thscode: str, *, asset: str = "stock"
+) -> UnifiedRealtimeQuote | None:
+    code = thscode.split(".")[0]
+    # Exchange indices may carry a separate ticker alias (e.g. 1A0001).
+    if (
+        not isinstance(item, dict)
+        or item.get("thscode") != thscode
+        or (asset == "stock" and item.get("ticker") != code)
+        or "last_price" not in item
+    ):
+        raise DataFetchError("fuyao returned an invalid quote identity or record")
+    if item["last_price"] is None:
+        return None
+    return UnifiedRealtimeQuote(
+        code=code,
+        source=RealtimeSource.FUYAO,
+        price=_number(item, "last_price"),
+        change_amount=safe_float(item.get("price_change")),
+        change_pct=safe_float(item.get("price_change_ratio_pct")),
+        open_price=safe_float(item.get("open_price")),
+        high=safe_float(item.get("high_price")),
+        low=safe_float(item.get("low_price")),
+        pre_close=safe_float(item.get("prev_price")),
+        volume=safe_int(item.get("volume")),
+        amount=safe_float(item.get("turnover")),
+    )
 
 
 def _article_fields(item: dict, url_field: str) -> tuple[str, str]:
@@ -384,6 +485,10 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.STOCK_ZT_REASON
         | DataCapability.TRADE_CALENDAR
         | DataCapability.STOCK_LIST
+        | DataCapability.STOCK_KLINE
+        | DataCapability.INDEX_KLINE
+        | DataCapability.STOCK_REALTIME_QUOTE
+        | DataCapability.INDEX_REALTIME_QUOTE
     )
 
     def __init__(self) -> None:
@@ -396,7 +501,24 @@ class FuyaoFetcher(BaseFetcher):
         return None if self.is_available() else "FUYAO_TOKEN is not set"
 
     def _normalize_data(self, df, stock_code):
-        raise DataFetchError("FuyaoFetcher does not support historical K-line data")
+        return df.reindex(columns=STANDARD_COLUMNS)
+
+    def supports_kline(self, period: str, adjust: str, market: str, asset: str) -> bool:
+        if market != "csi":
+            return False
+        if asset == "index":
+            return period == "d" and not adjust
+        return (
+            asset == "stock" and period in _KLINE_INTERVALS and (adjust or "") in _KLINE_ADJUSTMENTS
+        )
+
+    def supports_kline_window(self, start_date: str, end_date: str, asset: str) -> bool:
+        try:
+            start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+        except (TypeError, ValueError):
+            return False
+        today = date.fromisoformat(shanghai_today())
+        return _supports_price_window(start, end, today, asset)
 
     def _request(
         self, url: str, params: dict, label: str, *, empty_on_unknown_thscode: bool = False
@@ -436,6 +558,157 @@ class FuyaoFetcher(BaseFetcher):
             raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
+
+    def _price_data(self, base_url: str, path: str, params: dict) -> dict:
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+        return self._items_data(f"{base_url}/{path}", params, path)
+
+    def _fetch_raw_data(
+        self,
+        stock_code: str,
+        start_date: str,
+        end_date: str,
+        frequency: str = "d",
+        adjust: str | None = None,
+        *,
+        asset: str | None = None,
+    ) -> pd.DataFrame:
+        if asset is None:
+            # Manager calls supply the route's asset explicitly. Match its legacy
+            # bare-code default for direct callers, and honor a stock suffix.
+            code = normalize_stock_code(stock_code)
+            index = CSI_INDEX_MAP.get(code)
+            asset = "stock"
+            if index is not None and stock_code.strip().upper() in (
+                code,
+                _index_price_symbol(code),
+                index[0].upper(),
+            ):
+                asset = "index"
+        if not self.supports_kline(frequency, adjust or "", "csi", asset):
+            raise DataFetchError("fuyao does not support this K-line period or adjustment")
+
+        start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+        today = date.fromisoformat(shanghai_today())
+        if not _supports_price_window(start, end, today, asset):
+            raise DataFetchError("fuyao K-line window is outside provider coverage")
+        if asset == "index":
+            symbol = _index_price_symbol(stock_code)
+            base_url = f"{_INDEX_URL}/prices"
+        else:
+            symbol = _stock_price_symbol(stock_code)
+            base_url = _STOCK_PRICES_URL
+
+        batch = frequency != "d"
+        interval = _KLINE_INTERVALS[frequency]
+        params = {
+            "thscodes" if batch else "thscode": symbol,
+            "interval": interval,
+            "start": _shanghai_midnight_ms(start),
+            "end": _shanghai_midnight_ms(end + timedelta(days=1)) - 1,
+        }
+        if asset == "stock":
+            params["adjust"] = _KLINE_ADJUSTMENTS[adjust or ""]
+        data = self._price_data(base_url, "historical-batch" if batch else "historical", params)
+        if (
+            data.get("interval", interval) != interval
+            or data.get("adjust", params.get("adjust")) != params.get("adjust")
+            or data.get("thscode", symbol) != symbol
+        ):
+            raise DataFetchError("fuyao returned a different K-line series")
+
+        items = data["item"]
+        if batch:
+            if not items:
+                return pd.DataFrame()
+            if (
+                len(items) != 1
+                or not isinstance(items[0], dict)
+                or items[0].get("thscode") != symbol
+                or not isinstance(items[0].get("item"), list)
+            ):
+                raise DataFetchError("fuyao returned an invalid K-line group")
+            items = items[0]["item"]
+
+        # Upstream may include the whole ending week/month, even when the
+        # requested end is earlier than the aggregate bar's label.
+        bars = _price_bars(items, start, min(end, today))
+        return pd.DataFrame(bars.values())
+
+    def _single_snapshot(self, symbol: str, *, asset: str) -> UnifiedRealtimeQuote | None:
+        from ..market_quotes import snapshot_readiness_floor
+
+        base_url = _STOCK_PRICES_URL if asset == "stock" else f"{_INDEX_URL}/prices"
+        data = self._price_data(base_url, "snapshot", {"thscodes": symbol})
+        items = data["item"]
+        if not items:
+            return None
+        if len(items) != 1:
+            raise DataFetchError("fuyao returned more than one quote")
+        quote = _snapshot_quote(items[0], symbol, asset=asset)
+        if quote is not None:
+            now = datetime.now(SHANGHAI_TZ)
+            ready = _market_datetime(data.get("timestamp"))
+            if ready > now or ready.date() < snapshot_readiness_floor(now).date():
+                raise DataFetchError("fuyao quote is outside the latest trading day")
+            quote.can_supply_today_bar = (
+                ready.date() == now.date() and ready.time() >= A_SHARE_AUCTION_OPEN
+            )
+        return quote
+
+    def get_realtime_quote(self, stock_code: str) -> UnifiedRealtimeQuote | None:
+        return self._single_snapshot(_stock_price_symbol(stock_code), asset="stock")
+
+    def get_index_realtime_quote(self, index_code: str) -> UnifiedRealtimeQuote | None:
+        return self._single_snapshot(_index_price_symbol(index_code), asset="index")
+
+    def get_realtime_quotes(self, market: str = "csi") -> list[UnifiedRealtimeQuote]:
+        """Return priced quotes only after validating the entire paged universe."""
+        from ..market_quotes import snapshot_readiness_floor
+
+        if market != "csi":
+            return []
+
+        quotes = []
+        page_times = []
+        offset = total = 0
+        previous_symbol = ""
+        while offset == 0 or offset < total:
+            data = self._price_data(
+                _STOCK_PRICES_URL, "snapshot", {"limit": _SNAPSHOT_PAGE_SIZE, "offset": offset}
+            )
+            page_total = data.get("total")
+            items = data["item"]
+            if type(page_total) is not int or page_total <= 0:
+                raise DataFetchError("fuyao snapshot returned an invalid market total")
+            if offset == 0:
+                total = page_total
+            if page_total != total or len(items) != min(_SNAPSHOT_PAGE_SIZE, total - offset):
+                raise DataFetchError("fuyao snapshot pagination returned an incomplete market")
+
+            page_times.append(_market_datetime(data.get("timestamp")))
+            for item in items:
+                symbol = item.get("thscode") if isinstance(item, dict) else None
+                if (
+                    not isinstance(symbol, str)
+                    or symbol != _stock_price_symbol(symbol)
+                    or symbol <= previous_symbol
+                ):
+                    raise DataFetchError(
+                        "fuyao snapshot returned duplicate or unordered stock codes"
+                    )
+                previous_symbol = symbol
+                quote = _snapshot_quote(item, symbol)
+                if quote is not None:
+                    quotes.append(quote)
+            offset += len(items)
+
+        now = datetime.now(SHANGHAI_TZ)
+        oldest = snapshot_readiness_floor(now)
+        if any(not oldest <= ready <= now for ready in page_times):
+            raise DataFetchError("fuyao snapshot page is outside the current cache session")
+        return quotes
 
     def get_trade_calendar(self) -> list[str]:
         """Fetch the configured A-share calendar range in nonoverlapping year segments."""
@@ -676,11 +949,14 @@ class FuyaoFetcher(BaseFetcher):
             return []  # Let the legacy source try when no single-quarter amounts are usable.
         return records
 
-    def _index_data(self, path: str, params: dict, label: str) -> dict:
-        data = self._request(f"{_INDEX_URL}/{path}", params, f"board {label}")
+    def _items_data(self, url: str, params: dict, label: str) -> dict:
+        data = self._request(url, params, label)
         if not isinstance(data, dict) or not isinstance(data.get("item"), list):
-            raise DataFetchError(f"fuyao board {label} returned invalid data")
+            raise DataFetchError(f"fuyao {label} returned invalid data")
         return data
+
+    def _index_data(self, path: str, params: dict, label: str) -> dict:
+        return self._items_data(f"{_INDEX_URL}/{path}", params, f"board {label}")
 
     def _relationship_data(self, path: str, params: dict, label: str) -> dict:
         # Explorer can instantiate a provider outside the manager.
@@ -773,54 +1049,32 @@ class FuyaoFetcher(BaseFetcher):
             return []
         start, end = _resolve_ths_date_range(start_date, end_date, days)
         today = date.fromisoformat(shanghai_today())
-        try:
-            oldest = today.replace(year=today.year - 5)
-        except ValueError:  # February 29 in the query year
-            oldest = today.replace(year=today.year - 5, day=28)
+        oldest = _years_after(today, -5)
         if (
             not oldest <= start <= end <= today
             or board.get_mapped_ths_board_name(board_code) is None
         ):
             return []
         thscode = f"{board_code}.TI"
-        start_at = datetime.combine(start, time.min, SHANGHAI_TZ)
-        next_day = datetime.combine(end + timedelta(days=1), time.min, SHANGHAI_TZ)
         data = self._index_data(
             "prices/historical",
             {
                 "thscode": thscode,
                 "interval": "1d",
-                "start": int(start_at.timestamp()) * 1000,
-                "end": int(next_day.timestamp()) * 1000 - 1,
+                "start": _shanghai_midnight_ms(start),
+                "end": _shanghai_midnight_ms(end + timedelta(days=1)) - 1,
             },
             "historical",
         )
         if data.get("thscode", thscode) != thscode or data.get("interval", "1d") != "1d":
             raise DataFetchError("fuyao returned a different series")
-        rows = {}
-        for item in data["item"]:
-            day = _local_date(item.get("date_ms") if isinstance(item, dict) else None)
-            if not start <= day <= end:
-                continue
-            key = day.isoformat()
-            if key in rows:
-                raise DataFetchError("fuyao returned duplicate daily bars")
-            rows[key] = {
-                "date": key,
-                "frequency": "d",
-                "open": _number(item, "open_price"),
-                "high": _number(item, "high_price"),
-                "low": _number(item, "low_price"),
-                "close": _number(item, "close_price"),
-                "volume": _number(item, "volume"),
-                "amount": _number(item, "turnover"),
-            }
+        rows = _price_bars(data["item"], start, end, require_turnover=True)
         if not rows:
             return []
         sessions = trade_calendar.cached_trade_dates_in_range(start.isoformat(), end.isoformat())
         if not sessions.issubset(rows):
             raise DataFetchError("fuyao daily bars omit a cached trading session")
-        return [rows[key] for key in sorted(rows)]
+        return [{**rows[key], "frequency": "d"} for key in sorted(rows)]
 
     def get_board_realtime(self, board_code: str) -> dict | None:
         board_name = board.get_mapped_ths_board_name(board_code)

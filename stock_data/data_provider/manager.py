@@ -28,6 +28,10 @@ _FUYAO_LAST_RESORT_CAPABILITIES = {
     DataCapability.ANNOUNCEMENT.name,
     DataCapability.TRADE_CALENDAR.name,
     DataCapability.STOCK_LIST.name,
+    DataCapability.STOCK_KLINE.name,
+    DataCapability.INDEX_KLINE.name,
+    DataCapability.STOCK_REALTIME_QUOTE.name,
+    DataCapability.INDEX_REALTIME_QUOTE.name,
 }
 
 
@@ -505,7 +509,7 @@ class DataFetcherManager:
         ``supports_fn(fetcher)`` to each candidate so we never try a
         fetcher that will refuse this exact request.
 
-        Returns an unsorted list — caller sorts by priority and runs failover.
+        Preserves the capability's routing order for failover.
         """
         candidates = self._filter_by_capability(market, capability)
         return [f for f in candidates if supports_fn(f)]
@@ -578,11 +582,15 @@ class DataFetcherManager:
         else:  # asset == "stock"
             market = market_tag(stock_code)
 
-        candidates = self._kline_candidates(market, asset, frequency, adjust)
+        candidates = [
+            fetcher
+            for fetcher in self._kline_candidates(market, asset, frequency, adjust)
+            if fetcher.supports_kline_window(start_date, end_date, asset)
+        ]
         if not candidates:
             raise DataFetchError(
                 f"No fetcher supports asset={asset} period={frequency} "
-                f"adjust={adjust!r} market={market}"
+                f"adjust={adjust!r} market={market} window={start_date}..{end_date}"
             )
 
         cap = DataCapability.INDEX_KLINE if asset == "index" else DataCapability.STOCK_KLINE
@@ -595,7 +603,7 @@ class DataFetcherManager:
             ),
             return_source=True,
             circuit_breaker=KLINE_CIRCUIT_BREAKER,
-            candidates=sorted(candidates, key=lambda f: f.priority),
+            candidates=candidates,
         )
 
     # ---------- stock list ----------
@@ -809,7 +817,7 @@ class DataFetcherManager:
             f"quote {stock_code}",
             lambda f: f.get_realtime_quote(stock_code),
             circuit_breaker=REALTIME_CIRCUIT_BREAKER,
-            candidates=sorted(candidates, key=lambda f: f.priority),
+            candidates=candidates,
         )
 
     def get_realtime_quotes(self, market: str) -> tuple[list[UnifiedRealtimeQuote] | None, str]:
@@ -862,7 +870,7 @@ class DataFetcherManager:
             f"realtime_quotes {market}",
             _call,
             circuit_breaker=QUOTE_LIST_CIRCUIT_BREAKER,
-            candidates=sorted(candidates, key=lambda f: f.priority),
+            candidates=candidates,
             return_source=True,
             allow_none=True,
         )
@@ -1076,7 +1084,7 @@ class DataFetcherManager:
             f"index_quote {index_code}",
             lambda f: f.get_index_realtime_quote(index_code),
             circuit_breaker=REALTIME_CIRCUIT_BREAKER,
-            candidates=sorted(candidates, key=lambda f: f.priority),
+            candidates=candidates,
         )
 
     # ---------- boards (unified entry points) ----------

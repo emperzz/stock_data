@@ -14,9 +14,11 @@ from typing import Literal
 
 from fastapi import HTTPException, Path, Query, Request
 
+from ...data_provider.core.types import RealtimeSource
 from ...data_provider.market_quotes import get_market_quotes
 from ...data_provider.persistence import stock_list, tick_daily
 from ...data_provider.utils.market_time import SHANGHAI_TZ as _CST
+from ...data_provider.utils.market_time import shanghai_today
 from ...data_provider.utils.normalize import code_to_exchange, market_tag, normalize_stock_code
 from ..cache import (
     cache_endpoint,
@@ -104,6 +106,7 @@ from .helpers import (
     _parse_indicators_param,
     _period_to_freq,
     _reject_invalid_stock_code,
+    _validate_kline_window,
     get_manager,
 )
 
@@ -123,6 +126,7 @@ from .helpers import (
     summary="股票列表（支持全市场实时行情 + 排序）",
     markets=["csi", "hk", "us"],
     capabilities=["STOCK_LIST", "STOCK_REALTIME_QUOTE"],
+    fetcher_methods={"STOCK_REALTIME_QUOTE": "get_realtime_quotes"},
 )
 @map_errors
 def list_stocks(
@@ -138,7 +142,7 @@ def list_stocks(
     """List all available stocks for a specified market.
 
     ``include_quote=true`` returns a full-market A-share realtime snapshot
-    (single upstream call, cached 60s). HK/US do not support include_quote.
+    using a session-aware cache. HK/US do not support include_quote.
 
     ``sort_by`` requires ``include_quote=true``; sort applies to quote
     fields only. Default order is upstream-natural (ts_code ascending);
@@ -212,11 +216,23 @@ def _list_stocks_with_quote(manager, offset, limit, sort_by, sort_order):
             },
         )
 
-    # Build StockInfo list from quote data only (no persistence join).
-    # market is hardcoded "csi" (constant in path B); exchange derived
-    # from code prefix via the existing code_to_exchange helper.
+    if sort_by is not None:
+
+        def sort_key(quote):
+            value = getattr(quote, sort_by)
+            return float("-inf") if value is None else value
+
+        quotes = sorted(quotes, key=sort_key, reverse=(sort_order == "desc"))
+
+    # fuyao snapshots omit names. Read cached metadata once without making
+    # stock-list availability a condition of serving the upstream quotes.
+    names = (
+        {stock["code"]: stock["name"] for stock in stock_list.get_cached_stocks(market)}
+        if quote_source == RealtimeSource.FUYAO.value
+        else {}
+    )
     rows = []
-    for q in quotes:
+    for q in quotes[offset : offset + limit]:
         try:
             exchange = code_to_exchange(q.code)
         except Exception:
@@ -224,7 +240,7 @@ def _list_stocks_with_quote(manager, offset, limit, sort_by, sort_order):
         rows.append(
             StockInfo(
                 code=q.code,
-                name=q.name,
+                name=q.name or names.get(q.code, ""),
                 market=market,
                 exchange=exchange,
                 quote=StockQuote.from_unified_quote(q, nested=True),
@@ -232,22 +248,7 @@ def _list_stocks_with_quote(manager, offset, limit, sort_by, sort_order):
             )
         )
 
-    # Sort (path B never has quote=null entries — every row came from quote data,
-    # so r.quote is always set; individual quote FIELDS can still be None when
-    # upstream omits them). Missing values sort last-in-ascending; must be an
-    # explicit `is None` test — `value or -inf` would collapse a legitimate 0.0
-    # (flat change_pct) onto -inf and misorder it against negative values.
-    # sort_by is constrained by the Literal on the Query param, so it is safe
-    # to use directly as the attribute name.
-    if sort_by is not None:
-        rows.sort(
-            key=lambda r: (
-                float("-inf") if getattr(r.quote, sort_by) is None else getattr(r.quote, sort_by)
-            ),
-            reverse=(sort_order == "desc"),
-        )
-
-    return rows[offset : offset + limit]
+    return rows
 
 
 def _list_stocks_metadata_only(market, manager, offset, limit):
@@ -429,11 +430,13 @@ def get_kline(
     _reject_invalid_stock_code(code, endpoint_kind="kline", manager=manager)
     freq = _period_to_freq(period)
 
+    is_a_share = market_tag(code) == "csi"
+    effective_end = end_date or (shanghai_today() if is_a_share else _date.today().isoformat())
+    _validate_kline_window(start_date, effective_end)
     requested_indicators = _parse_indicators_param(indicators)
     effective_start = _expand_indicator_lookback(
-        requested_indicators, start_date, freq, use_trade_calendar=market_tag(code) == "csi"
+        requested_indicators, start_date, freq, use_trade_calendar=is_a_share
     )
-    effective_end = end_date or _date.today().isoformat()
 
     df, source = manager.get_kline_data(
         code,
@@ -453,7 +456,7 @@ def get_kline(
 
     records = df.to_dict("records")
     return StockHistoryResponse(
-        code=code,
+        code=normalize_stock_code(code),
         name=name,
         period=period,
         data=[_build_kline_data(r, _format_date) for r in records],
