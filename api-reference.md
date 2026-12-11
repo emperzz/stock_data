@@ -1573,6 +1573,25 @@ GET /api/v1/stocks/{code}/dragon-tiger?trade_date=2026-05-20
 GET /api/v1/dragon-tiger?trade_date=2026-05-20&min_net_buy=5000
 ```
 
+全市场默认按 zzshare → eastmoney → fuyao 回退。个股接口由 zzshare → eastmoney
+提供。fuyao 需要配置 `FUYAO_TOKEN` 并启用 `FUYAO_ENABLED`。响应 `source`
+是命中的 fetcher 注册名，fuyao 命中时为 `"FuyaoFetcher"`，`date` 为实际榜单交易日。
+
+- `trade_date` 使用 `YYYY-MM-DD`，兼容紧凑格式 `YYYYMMDD`。非法日期返回 HTTP 400。
+  fuyao 支持最近一年内的交易日，显式查询按指定日期请求并校验回显。超出范围时 zzshare
+  和 eastmoney 仍可服务。省略日期并回退到 fuyao 时，由上游选择最近可用交易日。
+- `min_net_buy` 按万元对每条记录应用下限。`total` 等于过滤后的 `stocks` 行数。
+  同一证券可以在当日榜、3 日榜或其他区间各有记录，各行按上游顺序返回。
+  fuyao 榜单包含的六位证券代码可在缺少 `thscode` 时直接用作 `code`。
+- fuyao 的涨跌幅从小数转换为百分数，买入、卖出和净买入金额从元转换为万元。
+  fuyao 的 `close` 为 `null`，缺失的买入或卖出金额也为 `null`。上榜原因沿用
+  空字符串，换手率沿用默认值 `0`。上游的 `limit_reason` 表示涨跌停原因，
+  `net_rate` 表示龙虎榜净买入占比。
+- 所有候选均无可用记录时返回 HTTP 503。回退到 fuyao 时，错误详情可区分空榜、净买入
+  过滤后无匹配、非交易日（上游业务码 `1002`）及响应校验失败。
+
+[fuyao 龙虎榜上游文档](https://fuyao.aicubes.cn/docs/api-reference/dragon-tiger-data/)
+
 ---
 
 ### Fund Flow (资金流)

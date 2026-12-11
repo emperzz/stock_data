@@ -13,6 +13,9 @@ calendar years per request. Ticker metadata uses offset pagination, with up
 to 10,000 rows per page. The response timestamp can vary between pages.
 The three limit pools require a Shanghai-midnight trading date. Their timestamps
 describe data readiness and may differ between pages for the same trading date.
+The full-market dragon-tiger board is unpaginated and covers the last year.
+The same stock can have multiple records for different listing windows.
+The board can include six-digit security tickers without a thscode.
 A-share stocks support daily, weekly and monthly bars, with explicit adjustment
 and a ten-year request window. Standard A-share indices support unadjusted daily
 bars within the last five Shanghai calendar years. Stock snapshots paginate the
@@ -46,6 +49,7 @@ _KLINE_INTERVALS = {"d": "1d", "w": "1w", "m": "1mo"}
 _KLINE_ADJUSTMENTS = {"": "none", "qfq": "forward", "hfq": "backward"}
 _INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements"
 _SPECIAL_DATA_URL = "https://fuyao.aicubes.cn/api/a-share/special-data"
+_DRAGON_TIGER_PATH = "dragon-tiger-list"
 _LIMIT_POOL_PATHS = {"zt": "limit-up-pool", "dt": "limit-down-pool", "zbgc": "limit-break-pool"}
 _LIMIT_POOL_PAGE_SIZE = 200
 _CALENDAR_URL = "https://fuyao.aicubes.cn/api/a-share/calendar/trading-days"
@@ -311,6 +315,52 @@ def _number(item: dict, field: str) -> int | float:
     return value
 
 
+def _dragon_tiger_stock(item: object) -> dict:
+    if not isinstance(item, dict):
+        raise DataFetchError("fuyao dragon-tiger-list returned an invalid stock item")
+    ticker = item.get("ticker")
+    thscode = item.get("thscode")
+    if ticker is not None and (
+        not isinstance(ticker, str) or not re.fullmatch(r"[0-9]{6}", ticker)
+    ):
+        raise DataFetchError("fuyao dragon-tiger-list returned an invalid stock code")
+    if thscode is not None:
+        if not isinstance(thscode, str) or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", thscode):
+            raise DataFetchError("fuyao dragon-tiger-list returned an invalid thscode")
+        code = normalize_stock_code(thscode)
+        if ticker is not None and ticker != code:
+            raise DataFetchError("fuyao dragon-tiger-list returned an inconsistent stock code")
+    elif ticker is not None:
+        code = normalize_stock_code(ticker)
+    else:
+        raise DataFetchError("fuyao dragon-tiger-list returned no stock code")
+    name = item.get("name", "")
+    if not isinstance(name, str):
+        raise DataFetchError("fuyao dragon-tiger-list returned an invalid stock name")
+    range_days = item.get("range_days")
+    if type(range_days) is not int or range_days < 1:
+        raise DataFetchError("fuyao dragon-tiger-list returned invalid range_days")
+    change_pct = safe_float(_number(item, "change") * 100)
+    if change_pct is None:
+        raise DataFetchError("fuyao dragon-tiger-list returned invalid change")
+    return {
+        "code": code,
+        "name": name,
+        "change_pct": round(change_pct, 2),
+        "net_buy_wan": _number(item, "net_value") / 10_000,
+        "buy_wan": (
+            round(_number(item, "buy_value") / 10_000, 1)
+            if item.get("buy_value") is not None
+            else None
+        ),
+        "sell_wan": (
+            round(_number(item, "sell_value") / 10_000, 1)
+            if item.get("sell_value") is not None
+            else None
+        ),
+    }
+
+
 def _years_after(day: date, years: int) -> date:
     try:
         return day.replace(year=day.year + years)
@@ -489,6 +539,7 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.INDEX_KLINE
         | DataCapability.STOCK_REALTIME_QUOTE
         | DataCapability.INDEX_REALTIME_QUOTE
+        | DataCapability.DRAGON_TIGER
     )
 
     def __init__(self) -> None:
@@ -887,6 +938,66 @@ class FuyaoFetcher(BaseFetcher):
             }
             for code, item in self._read_limit_pool("zt", date).items()
         ]
+
+    def get_daily_dragon_tiger(
+        self, trade_date: str = "", min_net_buy: float | None = None
+    ) -> dict:
+        """Return one row per listing record in the unpaginated market-wide board."""
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+
+        today = date.fromisoformat(shanghai_today())
+        earliest = _years_after(today, -1)
+        params = {"board_type": "all"}
+        if trade_date:
+            try:
+                requested_day = date.fromisoformat(trade_date)
+            except ValueError:
+                raise DataFetchError("fuyao dragon-tiger-list requires a YYYY-MM-DD date") from None
+            if requested_day.isoformat() != trade_date:
+                raise DataFetchError("fuyao dragon-tiger-list requires a YYYY-MM-DD date")
+            if not earliest <= requested_day <= today:
+                raise DataFetchError("trade_date is outside fuyao's one-year date window")
+            params["date"] = trade_date
+
+        data = self._request(
+            f"{_SPECIAL_DATA_URL}/{_DRAGON_TIGER_PATH}", params, _DRAGON_TIGER_PATH
+        )
+        if not isinstance(data, dict):
+            raise DataFetchError("fuyao dragon-tiger-list returned invalid data")
+        if data.get("board_type") != "all":
+            raise DataFetchError("fuyao dragon-tiger-list returned invalid board_type")
+
+        actual_date = data.get("trade_date")
+        try:
+            actual_day = date.fromisoformat(actual_date)
+        except (TypeError, ValueError):
+            raise DataFetchError("fuyao dragon-tiger-list returned invalid trade_date") from None
+        if (
+            actual_day.isoformat() != actual_date
+            or not earliest <= actual_day <= today
+            or actual_day.weekday() >= 5
+            or (trade_date and actual_date != trade_date)
+        ):
+            raise DataFetchError("fuyao dragon-tiger-list returned unexpected trade_date")
+
+        items = data.get("stock_items")
+        if not isinstance(items, list):
+            raise DataFetchError("fuyao dragon-tiger-list returned invalid stock_items")
+        stocks = [_dragon_tiger_stock(item) for item in items]
+        counts = (data.get("count"), data.get("stock_count"))
+        if any(type(count) is not int for count in counts) or counts != (
+            len(stocks),
+            len({stock["code"] for stock in stocks}),
+        ):
+            raise DataFetchError("fuyao dragon-tiger-list returned inconsistent record counts")
+        if min_net_buy is not None and stocks:
+            stocks = [stock for stock in stocks if stock["net_buy_wan"] >= min_net_buy]
+            if not stocks:
+                raise DataFetchError("fuyao dragon-tiger-list: no records match min_net_buy")
+        for stock in stocks:
+            stock["net_buy_wan"] = round(stock["net_buy_wan"], 1)
+        return {"date": actual_date, "total": len(stocks), "stocks": stocks}
 
     def get_financial_history(
         self, code: str, start_date: str | None = None, end_date: str | None = None

@@ -201,7 +201,8 @@ Every fetcher declares its capabilities via `supported_data_types: DataCapabilit
 | `get_trade_calendar` | `TRADE_CALENDAR` | ZzshareFetcher P2 primary |
 | `get_zt_pool` | `STOCK_ZT_POOL` | 默认 Akshare P3 → Zhitu P5 → fuyao P7。SQLite 策略由 `persistence/pool_daily.py` 管理。 |
 | `get_zt_reasons` | `STOCK_ZT_REASON` | 默认 zzshare P2 → fuyao P7。fuyao 从完整涨停池读取原因。 |
-| `get_dragon_tiger` (per-stock + daily) | `DRAGON_TIGER` | ZzshareFetcher P2 primary; **empty result is a soft failure, fall through to EastMoney** (`empty_is_failure=True`, see [Dragon-Tiger empty-fall-through](#dragon-tiger-empty-fall-through)) |
+| `get_dragon_tiger` (per-stock) | `DRAGON_TIGER` | zzshare P2 → eastmoney P6 |
+| `get_daily_dragon_tiger` (full market) | `DRAGON_TIGER` | zzshare P2 → eastmoney P6 → fuyao P7，按实际实现的方法选候选 |
 | `get_margin_trading` | `MARGIN_TRADING` | |
 | `get_block_trade` | `BLOCK_TRADE` | |
 | `get_holder_num_change` | `HOLDER_NUM` | |
@@ -242,9 +243,10 @@ Each fetcher that declares an INDEX_* capability must implement the correspondin
 ## Dragon-Tiger empty-fall-through
 
 `/api/v1/dragon-tiger` + `/stocks/{code}/dragon-tiger` pass
-`empty_is_failure=True` to `_with_failover`: a *structurally empty* Zzshare
-(P2) result is a soft failure that falls through to EastMoney (P6), and
-both-empty raises `DataFetchError` rather than returning a misleading 200.
+`empty_is_failure=True` to `_with_failover`. A structurally empty result
+advances to the next candidate. The market-wide chain includes fuyao after
+eastmoney by default. Both endpoints raise `DataFetchError` when the chain
+produces no usable records.
 This flag is enabled ONLY for these two methods.
 
 Rationale, the `_is_empty_dict()` emptiness rules, and the exact empty

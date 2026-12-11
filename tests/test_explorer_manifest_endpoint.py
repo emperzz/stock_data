@@ -226,6 +226,11 @@ class TestManifestFetchersField:
         assert methods == {"get_daily_dragon_tiger"}, (
             f"expected only get_daily_dragon_tiger, got {methods}"
         )
+        assert any(f["name"] == "FuyaoFetcher" for f in ep["fetchers"])
+
+        per_stock = self._endpoint(m, "GET", "/stocks/{stock_code}/dragon-tiger")
+        assert {f["method"] for f in per_stock["fetchers"]} == {"get_dragon_tiger"}
+        assert all(f["name"] != "FuyaoFetcher" for f in per_stock["fetchers"])
 
     def test_fund_flow_daily_overrides_method(self):
         m = self._manifest()

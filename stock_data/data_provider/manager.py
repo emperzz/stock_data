@@ -1476,12 +1476,18 @@ class DataFetcherManager:
         if op_label is None:
             short = method_name[4:] if method_name.startswith("get_") else method_name
             op_label = f"{short} {args[0]}" if args else short
+        candidates = [
+            fetcher
+            for fetcher in self._filter_by_capability("csi", capability)
+            if callable(getattr(fetcher, method_name, None))
+        ]
         return self._with_failover(
             capability,
             "csi",
             op_label,
             lambda f: getattr(f, method_name)(*args),
             return_source=True,
+            candidates=candidates,
             empty_is_failure=empty_is_failure,
             empty_ok=empty_ok,
         )

@@ -44,6 +44,7 @@ from .helpers import get_manager
     "/dragon-tiger",
     response_model=DailyDragonTigerResponse,
     responses={
+        400: {"model": ErrorResponse, "description": "Invalid trade date"},
         503: {"model": ErrorResponse, "description": "Data unavailable"},
         500: {"model": ErrorResponse, "description": "Server error"},
     },
@@ -53,7 +54,7 @@ from .helpers import get_manager
     summary="龙虎榜（全市场）",
     markets=["csi"],
     capabilities=["DRAGON_TIGER"],
-    fetcher_method="get_daily_dragon_tiger",  # default get_dragon_tiger is per-stock variant
+    fetcher_method="get_daily_dragon_tiger",  # only this variant includes fuyao
 )
 @map_errors
 @cache_endpoint(
@@ -64,10 +65,21 @@ from .helpers import get_manager
     hit_label="daily_dragon_tiger",
 )
 def get_daily_dragon_tiger(
-    trade_date: str = Query(default="", description="Trade date (YYYY-MM-DD)"),
+    trade_date: str = Query(
+        default="", description="交易日（YYYY-MM-DD），省略时由实际数据源选择日期"
+    ),
     min_net_buy: float | None = Query(default=None, description="Min net buy (万元)"),
 ) -> DailyDragonTigerResponse:
     """全市场龙虎榜（按 trade_date + min_net_buy 过滤）。"""
+    if trade_date:
+        compact = len(trade_date) == 8 and trade_date.isascii() and trade_date.isdigit()
+        try:
+            day = datetime.strptime(trade_date, "%Y%m%d" if compact else "%Y-%m-%d").date()
+        except ValueError:
+            raise ValueError("trade_date must be a valid YYYY-MM-DD date") from None
+        if not compact and trade_date != day.isoformat():
+            raise ValueError("trade_date must be a valid YYYY-MM-DD date")
+        trade_date = day.isoformat()
     manager = get_manager()
     data, source = manager.get_daily_dragon_tiger(trade_date, min_net_buy)
     return DailyDragonTigerResponse(

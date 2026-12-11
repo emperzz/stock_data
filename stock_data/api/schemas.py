@@ -1050,10 +1050,10 @@ class DailyDragonTigerStock(BaseModel):
 
     code: str = Field(description="股票代码")
     name: str = Field(default="", description="股票名称")
-    reason: str = Field(default="", description="上榜原因")
+    reason: str = Field(default="", description="上榜原因，上游未提供时为空字符串")
     close: float | None = Field(
         default=None,
-        description="收盘价(元);上游无此字段时为 null (e.g. zzshare lhb_list)",
+        description="收盘价(元)，zzshare 或 fuyao 未提供时为 null",
     )
     change_pct: float = Field(default=0, description="涨跌幅(%)")
     net_buy_wan: float = Field(default=0, description="净买入(万元)")
@@ -1065,18 +1065,18 @@ class DailyDragonTigerStock(BaseModel):
         default=None,
         description="卖出金额(万元);上游未拆分 buy/sell 时为 null (e.g. zzshare lhb_list 仅返回净买入 buy_in)",
     )
-    turnover_pct: float = Field(default=0, description="换手率(%)")
+    turnover_pct: float = Field(default=0, description="换手率(%)，上游未提供时沿用默认值 0")
 
 
 class DailyDragonTigerResponse(BaseModel):
     """全市场龙虎榜响应"""
 
-    date: str = Field(description="交易日期")
-    total: int = Field(default=0, description="上榜总数")
+    date: str = Field(description="实际榜单交易日")
+    total: int = Field(default=0, description="过滤后的榜单记录数，同一股票可出现多次")
     stocks: list[DailyDragonTigerStock] = Field(default_factory=list)
     source: str = Field(
         default="",
-        description="数据来源 fetcher 名 (e.g. eastmoney) 或 'persistence'",
+        description="命中数据源的已注册 fetcher 名（如 EastMoneyFetcher）",
     )
 
 
