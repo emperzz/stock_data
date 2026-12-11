@@ -1021,15 +1021,18 @@ other value → 422.
 GET /api/v1/zt-pools?type=zt&date=2026-05-20
 ```
 
-Routed via `STOCK_ZT_POOL` capability. Cached in SQLite (except the
-current trading day, which is volatile and TTLCache-only).
+Routed via `STOCK_ZT_POOL`. Default upstream order: Akshare → Zhitu → fuyao.
+The service reads SQLite by pool type and date, and saves complete non-empty
+upstream pools. Before 16:00 on the current trading day, the response carries
+a volatility warning and SQLite write-back requires `refresh=true`. Requests
+for the current trading day can also use the in-process TTL cache.
 
 **Parameters:**
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `type` | string | required | `zt` (涨停) / `dt` (跌停) / `zbgc` (炸板) |
-| `date` | string | null | `YYYY-MM-DD`; defaults to today (or latest trade date ≤ today) |
-| `refresh` | bool | `false` | Force upstream refresh (write skipped for the current trading day) |
+| `date` | string | null | `YYYY-MM-DD`. If omitted, use today when it is a trading day, otherwise the latest known trading date up to today. An explicit date is forwarded as given. |
+| `refresh` | bool | `false` | On a TTL cache miss, bypass the initial SQLite read. If the upstream chain fails, the service can still return the existing SQLite snapshot for the same type and date. |
 
 ```json
 {
@@ -1042,17 +1045,37 @@ current trading day, which is volatile and TTLCache-only).
       "amount": 850000000.0, "circ_mv": 21000000000.0, "total_mv": 21000000000.0,
       "turnover_pct": 4.1, "lb_count": 2, "first_seal_time": "09:41",
       "last_seal_time": "10:15", "seal_amount": 120000000.0,
-      "seal_count": 3, "zt_count": 1
+      "seal_count": 3, "zt_count": "2/2"
     }
   ],
   "source": "persistence"
 }
 ```
 
-> **Note 2026-09-03**: ZzshareFetcher was removed from the STOCK_ZT_POOL
-> failover chain. `/zt-pools` for ZT now routes through Akshare (P3) →
-> Zhitu (P5). Zzshare's `review_uplimit_reason` is exposed separately
-> as `/api/v1/zt-reasons` (DataCapability.STOCK_ZT_REASON) — see below.
+With the fuyao fallback, each pool includes stock code, name, last price and
+percentage change. Other fields depend on pool type.
+
+| Type | Additional fields from fuyao |
+|------|-----------------------------|
+| `zt` | `lb_count` from `continue_day_cnt`, `zt_count` from `continue_day_text`, `seal_amount` from current `seal_money` in yuan, `seal_count` from `open_times`, and `first_seal_time` from `limit_up_time`. |
+| `dt` | `first_seal_time` and `last_seal_time` from the first and last limit-down times, and `turnover_pct` from `turnover_ratio_pct`. |
+| `zbgc` | `first_seal_time`, `last_seal_time`, `seal_count` from `open_times`, `turnover_pct` from `turnover_ratio_pct`, and `amount` from `turnover` in yuan. |
+
+Unavailable values are `null`, including market caps for all three fuyao pools
+and the last seal time for fuyao `zt`. Times from fuyao are Shanghai local
+times with minute precision, normalized to `HH:MM:00`. The pool schema has
+no share-volume field. The `seal_amount` field reports the current order
+amount. The upstream peak order amount (`max_seal_money`) has no response field.
+
+fuyao uses the requested date at Shanghai midnight and reads every page before
+returning a pool. The response date stays tied to the query date. An upstream
+timestamp reports when the data was ready. Inconsistent pagination or an
+upstream error fails the fetch and leaves the existing SQLite snapshot intact.
+A confirmed empty pool returns **200** with `total: 0` and its provider name.
+If neither upstream nor SQLite can supply data after an upstream error,
+the service returns **503 `data_unavailable`**. Upstream reads report the
+serving fetcher's registered name, such as `FuyaoFetcher`. SQLite reads
+report `persistence`. See the [fuyao limit-pool API documentation](https://fuyao.aicubes.cn/docs/api-reference/limit-up-data/).
 
 ---
 
@@ -1062,11 +1085,11 @@ current trading day, which is volatile and TTLCache-only).
 GET /api/v1/zt-reasons?date=2026-05-20
 ```
 
-Routed via `STOCK_ZT_REASON` capability. ZzshareFetcher is the sole
-provider (`review_uplimit_reason` upstream). Cached in-process (TTL
-mirrors pools). When every fetcher comes back empty the manager raises
-`DataFetchError` → **503 `data_unavailable`**; the route's 404 branch
-only fires if a fetcher returns a structurally-empty-but-present list.
+Routed via `STOCK_ZT_REASON`. Default upstream order: zzshare
+(`review_uplimit_reason`) → fuyao (limit-up pool). Current trading day
+responses can use the in-process TTL cache. A confirmed empty limit-up pool
+returns **404 `not_found`**. If the upstream chain cannot supply data,
+the service returns **503 `data_unavailable`**.
 
 **Parameters:**
 | Parameter | Type | Default | Description |
@@ -1078,14 +1101,11 @@ only fires if a fetcher returns a structurally-empty-but-present list.
 - `lb_count` (连板数), `last_seal_time` (HH:MM:SS), `seal_amount` (元)
 - `zt_count` (e.g. "首板"/"3连板"), `reason` (upstream 涨停原因文本)
 
-**Differences from `/zt-pools`** (per 2026-09-03 refactor):
-- No `amount` / `total_mv` / `seal_count` / `first_seal_time` — these
-  upstream-absent fields are dropped from the contract (zzshare's
-  `review_uplimit_reason` doesn't expose them).
-- `last_seal_time` carries upstream `up_limit_time` directly (which is
-  the **LAST** seal, not the first); `first_seal_time` is intentionally
-  absent.
-- New headline field `reason` per stock.
+zzshare supplies `last_seal_time` from its `up_limit_time`. The fuyao
+fallback maps `limit_up_reason` to `reason`, provides the limit-up streak
+and current seal amount, and returns `null` for `circ_mv`, `turnover_rate`
+and `last_seal_time`. Blank upstream reason text is returned as `null`.
+Both routes honor `FUYAO_ENABLED`, `FUYAO_TOKEN`, and `FUYAO_PRIORITY`.
 
 ```json
 {
@@ -1101,7 +1121,7 @@ only fires if a fetcher returns a structurally-empty-but-present list.
       "reason": "业绩增长+行业利好"
     }
   ],
-  "source": "zzshare"
+  "source": "ZzshareFetcher"
 }
 ```
 

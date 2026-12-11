@@ -184,7 +184,7 @@ class DataCapability(Flag):
     TRADE_CALENDAR = auto()  # 交易日历
     STOCK_BOARD = auto()  # 板块数据（概念/行业板块列表）
     STOCK_ZT_POOL = auto()  # 涨跌停股池（涨停/跌停/炸板）
-    STOCK_ZT_REASON = auto()  # 涨停原因汇总（2026-09-03 新增 — zzshare review_uplimit_reason）
+    STOCK_ZT_REASON = auto()  # 涨停原因汇总
     DRAGON_TIGER = auto()  # 龙虎榜（个股+全市场）
     MARGIN_TRADING = auto()  # 融资融券
     BLOCK_TRADE = auto()  # 大宗交易

@@ -1407,7 +1407,7 @@ def _safe_optional_float(v):
     tags=["zt-pools"],
 )
 @endpoint_meta(
-    summary="涨跌停股池",
+    summary="涨停、跌停和炸板股池（默认 Akshare → Zhitu → fuyao）。",
     markets=["csi"],
     capabilities=["STOCK_ZT_POOL"],
 )
@@ -1429,10 +1429,8 @@ def get_pools(
     refresh: bool = Query(
         False,
         description=(
-            "Force refresh from upstream. Bypasses the persistence read, but the "
-            "persistence write is still skipped when the resolved date is the "
-            "'current trading day' (today AND today is a trade day), to avoid "
-            "persisting a partially-formed pool."
+            "On an in-process cache miss, bypass the SQLite read and fetch upstream. "
+            "A complete non-empty pool can then be saved even during the trading day."
         ),
     ),
 ) -> ZTPoolResponse:
@@ -1468,24 +1466,7 @@ def get_pools(
         refresh=refresh,
     )
 
-    # An empty pool is a READING, not an error (changed 2026-09-18). When upstream
-    # explicitly reports "not a single stock in this pool today", ``total=0`` IS the
-    # answer — fall through and build the normal 200 response below.
-    #
-    # A genuine fetch failure cannot reach this line: ``get_pool()`` raises when
-    # upstream fails with no persisted fallback (mapped to 5xx via ``@map_errors``).
-    # So the only empty list arriving here is the manager's "empty chain" — the
-    # "no errors at all" branch in ``manager.py``, which returns ``source=""``.
-    #
-    # This used to raise 404, which made "0 limit-down stocks today" indistinguishable
-    # from "the dt pool is unavailable". The dt pool is necessarily empty on a broad
-    # rally day (2026-09-18 measured: 4163 up / 1205 down / 77 limit-up / 0 limit-down),
-    # so the misreading happened almost daily. The downstream dsh-stock-trading plugin
-    # reported ``dt_count: null`` and rendered a placeholder — indistinguishable from
-    # a real outage.
-
-    actual_date = query_date or stocks[0].get("pool_date", "")
-
+    # An empty pool produces 200 with total=0 and preserves the manager's source.
     pool_stocks = [
         ZTPoolStock(
             code=s.get("code", ""),
@@ -1507,7 +1488,7 @@ def get_pools(
     ]
 
     result = ZTPoolResponse(
-        date=actual_date,
+        date=query_date,
         type=type,
         total=len(pool_stocks),
         stocks=pool_stocks,
@@ -1526,7 +1507,7 @@ def get_pools(
     tags=["zt-pools"],
 )
 @endpoint_meta(
-    summary="涨停原因",
+    summary="个股涨停原因（默认 zzshare → fuyao）。",
     markets=["csi"],
     capabilities=["STOCK_ZT_REASON"],
 )
@@ -1543,15 +1524,7 @@ def get_reasons(
         ),
     ),
 ) -> ZTReasonResponse:
-    """Get ZT (涨停) *reasons* — per-stock attribution text + ZT-context fields.
-
-    Powered by ``DataCapability.STOCK_ZT_REASON`` (ZzshareFetcher only,
-    upstream ``review_uplimit_reason``). Distinct from /zt-pools: this
-    endpoint is built for the "why did this stock hit the limit" use
-    case; fields unsupported by zzshare (amount / total_mv /
-    first_seal_time / seal_count) are intentionally absent from the
-    response shape, and the headline ``reason`` field is added.
-    """
+    """Get per-stock limit-up reasons from zzshare or the fuyao limit-up pool."""
     manager = get_manager()
 
     today_str = date_cls.today().strftime("%Y-%m-%d")

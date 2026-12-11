@@ -1,4 +1,4 @@
-"""fuyao REST adapter for news, board data and A-share financial history.
+"""fuyao REST adapter for news, boards, A-share financial history and limit pools.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
@@ -8,6 +8,8 @@ A-share announcements use the full exchange-suffixed code and opaque next_ctime.
 The quarterly income endpoint includes annual statements. Amounts are fiscal
 year-to-date, and historical rows can carry the date of a later filing that
 supplied comparative figures. Only confirmed adjacent periods can be differenced.
+The three limit pools require a Shanghai-midnight trading date. Their timestamps
+describe data readiness and may differ between pages for the same trading date.
 """
 
 import math
@@ -18,7 +20,7 @@ from datetime import date, datetime, time, timedelta
 import requests
 
 from ..base import BaseFetcher, DataCapability, DataFetchError
-from ..core.types import safe_float
+from ..core.types import safe_float, safe_int
 from ..persistence import board, trade_calendar
 from ..utils.market_time import SHANGHAI_TZ, shanghai_today
 from ..utils.normalize import code_to_exchange, normalize_stock_code
@@ -29,6 +31,9 @@ _FLASH_URL = "https://fuyao.aicubes.cn/api/news/flash/list"
 _NOTICE_URL = "https://fuyao.aicubes.cn/api/news/notice/list"
 _INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
 _INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements"
+_SPECIAL_DATA_URL = "https://fuyao.aicubes.cn/api/a-share/special-data"
+_LIMIT_POOL_PATHS = {"zt": "limit-up-pool", "dt": "limit-down-pool", "zbgc": "limit-break-pool"}
+_LIMIT_POOL_PAGE_SIZE = 200
 _FLASH_TAGS = (
     21103,
     21105,
@@ -62,6 +67,57 @@ def _local_date(timestamp_ms: int) -> date:
 
 def _shanghai_midnight_ms(day: date) -> int:
     return int(datetime.combine(day, time.min, SHANGHAI_TZ).timestamp()) * 1000
+
+
+def _limit_time(value: object) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        return f"{value}:00"
+    return None
+
+
+def _limit_text(value: object) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _limit_stock(code: str, item: dict) -> dict:
+    return {
+        "code": code,
+        "name": _limit_text(item.get("name")) or "",
+        "price": safe_float(item.get("last_price")),
+        "change_pct": safe_float(item.get("price_change_ratio_pct")),
+    }
+
+
+def _limit_up_fields(item: dict) -> dict:
+    return {
+        "lb_count": safe_int(item.get("continue_day_cnt")),
+        "zt_count": _limit_text(item.get("continue_day_text")),
+        "seal_amount": safe_float(item.get("seal_money")),
+    }
+
+
+def _limit_pool_fields(pool_type: str, item: dict) -> dict:
+    if pool_type == "zt":
+        return {
+            **_limit_up_fields(item),
+            # Matches the first seal minute across re-seals in both 2026-12-09
+            # and 2026-12-10 Akshare comparisons. fuyao lacks the last seal time.
+            "first_seal_time": _limit_time(item.get("limit_up_time")),
+            "seal_count": safe_int(item.get("open_times")),
+        }
+    if pool_type == "dt":
+        return {
+            "first_seal_time": _limit_time(item.get("first_limit_time")),
+            "last_seal_time": _limit_time(item.get("last_limit_time")),
+            "turnover_rate": safe_float(item.get("turnover_ratio_pct")),
+        }
+    return {
+        "first_seal_time": _limit_time(item.get("first_seal_time")),
+        "last_seal_time": _limit_time(item.get("last_seal_time")),
+        "seal_count": safe_int(item.get("open_times")),
+        "amount": safe_float(item.get("turnover")),
+        "turnover_rate": safe_float(item.get("turnover_ratio_pct")),
+    }
 
 
 def _income_quarters(items: list, thscode: str, today: date) -> dict[int, dict]:
@@ -245,7 +301,7 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
 
 
 class FuyaoFetcher(BaseFetcher):
-    """Token-backed provider for news, A-share financial history and THS board data."""
+    """Token-backed provider for news, boards, A-share financial history and limit pools."""
 
     name = "FuyaoFetcher"
     priority = int(os.getenv("FUYAO_PRIORITY", "7"))
@@ -260,6 +316,8 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.FUYAO_BOARD_CONSTITUENTS
         | DataCapability.FUYAO_STOCK_MEMBERSHIPS
         | DataCapability.STOCK_FINANCIAL_SERIES
+        | DataCapability.STOCK_ZT_POOL
+        | DataCapability.STOCK_ZT_REASON
     )
 
     def __init__(self) -> None:
@@ -312,6 +370,89 @@ class FuyaoFetcher(BaseFetcher):
             raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
+
+    def _read_limit_pool(self, pool_type: str, day: str) -> dict[str, dict]:
+        """Collect a complete, consistently paginated pool keyed by canonical code."""
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+        endpoint = _LIMIT_POOL_PATHS.get(pool_type)
+        if endpoint is None:
+            raise DataFetchError(f"fuyao does not support pool type {pool_type!r}")
+        try:
+            date_ms = _shanghai_midnight_ms(datetime.strptime(day, "%Y-%m-%d").date())
+        except (ValueError, OverflowError, OSError):
+            raise DataFetchError("fuyao limit pools require a YYYY-MM-DD date") from None
+
+        size = _LIMIT_POOL_PAGE_SIZE
+        page = 1
+        total = None
+        stocks: dict[str, dict] = {}
+        while True:
+            data = self._request(
+                f"{_SPECIAL_DATA_URL}/{endpoint}",
+                {"date_ms": date_ms, "page": page, "size": size},
+                endpoint,
+            )
+            if not isinstance(data, dict):
+                raise DataFetchError(f"fuyao {endpoint} returned invalid data on page {page}")
+            pagination = data.get("pagination")
+            items = data.get("item")
+            if (
+                not isinstance(pagination, dict)
+                or not isinstance(items, list)
+                or any(
+                    type(pagination.get(key)) is not int
+                    for key in ("total", "pages", "size", "page")
+                )
+            ):
+                raise DataFetchError(f"fuyao {endpoint} returned invalid pagination on page {page}")
+            page_total = pagination["total"]
+            pages = pagination["pages"]
+            if total is None:
+                total = page_total
+            if (
+                page_total < 0
+                or page_total != total
+                or pagination["page"] != page
+                or pagination["size"] != size
+                or pages != (total + size - 1) // size
+                or len(items) != min(size, total - len(stocks))
+            ):
+                raise DataFetchError(f"fuyao {endpoint} returned inconsistent page {page}")
+
+            for item in items:
+                if not isinstance(item, dict):
+                    raise DataFetchError(
+                        f"fuyao {endpoint} returned an invalid stock on page {page}"
+                    )
+                symbol = item.get("thscode") or item.get("ticker")
+                code = normalize_stock_code(symbol) if isinstance(symbol, str) else ""
+                if not re.fullmatch(r"[0-9]{6}", code) or code in stocks:
+                    raise DataFetchError(
+                        f"fuyao {endpoint} returned an invalid or duplicate stock code on page {page}"
+                    )
+                stocks[code] = item
+            if page >= pages:
+                return stocks
+            page += 1
+
+    def get_zt_pool(self, pool_type: str, date: str) -> list[dict]:
+        """Return the complete limit-up, limit-down or failed limit-up pool for date."""
+        return [
+            {**_limit_stock(code, item), **_limit_pool_fields(pool_type, item)}
+            for code, item in self._read_limit_pool(pool_type, date).items()
+        ]
+
+    def get_zt_reason(self, date: str) -> list[dict]:
+        """Project the complete limit-up pool into per-stock reasons for date."""
+        return [
+            {
+                **_limit_stock(code, item),
+                **_limit_up_fields(item),
+                "reason": _limit_text(item.get("limit_up_reason")),
+            }
+            for code, item in self._read_limit_pool("zt", date).items()
+        ]
 
     def get_financial_history(
         self, code: str, start_date: str | None = None, end_date: str | None = None

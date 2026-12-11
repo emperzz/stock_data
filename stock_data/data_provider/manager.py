@@ -43,6 +43,19 @@ def _is_meaningful(result: Any) -> bool:
     return not (isinstance(result, list) and len(result) == 0)
 
 
+def _validate_limit_rows(stocks: list[dict] | None) -> list[dict] | None:
+    """Reject malformed stock identities as a batch before failover can accept them."""
+    if stocks is None:
+        return None
+    if not isinstance(stocks, list):
+        raise DataFetchError("limit data must contain a stock list")
+    for stock in stocks:
+        code = stock.get("code") if isinstance(stock, dict) else None
+        if not isinstance(code, str) or not code.strip():
+            raise DataFetchError("limit data contains a missing stock code")
+    return stocks
+
+
 def _is_empty_dict(result: Any) -> bool:
     """Treat a dict as 'structurally empty' when it has no non-empty list/dict values
     (recursively).
@@ -331,6 +344,7 @@ class DataFetcherManager:
         candidates: list[BaseFetcher] | None = None,
         empty_is_failure: bool = False,
         empty_ok: bool = False,
+        accept_empty_list_from: str | None = None,
     ) -> T:
         """Run `call(fetcher)` over every fetcher with the given capability, in priority order.
 
@@ -371,6 +385,9 @@ class DataFetcherManager:
                 chain: BJ codes legitimately return None from every leg);
                 default False keeps every existing route's behavior
                 byte-identical.
+            accept_empty_list_from: fetcher name whose empty list is a
+                successful measurement. That fetcher must distinguish a
+                confirmed empty response from missing or invalid data.
 
         Returns:
             The first non-None/non-empty result (or ``(result, source_name)``
@@ -401,7 +418,12 @@ class DataFetcherManager:
                 errors.append(f"[{fetcher.name}] {e}")
                 logger.warning(f"[Manager] {fetcher.name} {op_label} failed: {e}")
                 continue
-            if _is_meaningful(result) and not (empty_is_failure and _is_empty_dict(result)):
+            confirmed_empty = (
+                fetcher.name == accept_empty_list_from and isinstance(result, list) and not result
+            )
+            if confirmed_empty or (
+                _is_meaningful(result) and not (empty_is_failure and _is_empty_dict(result))
+            ):
                 logger.info(f"[Manager] {fetcher.name} succeeded for {op_label}")
                 if circuit_breaker is not None:
                     circuit_breaker.record_success(fetcher.name)
@@ -912,7 +934,7 @@ class DataFetcherManager:
         """
 
         def _fetch(fetcher: BaseFetcher) -> list[dict] | None:
-            return fetcher.get_zt_pool(pool_type, date)
+            return _validate_limit_rows(fetcher.get_zt_pool(pool_type, date))
 
         return self._with_failover(
             DataCapability.STOCK_ZT_POOL,
@@ -920,6 +942,7 @@ class DataFetcherManager:
             f"ZT pool {pool_type} {date}",
             _fetch,
             return_source=True,
+            accept_empty_list_from="FuyaoFetcher",
         )
 
     def get_zt_pool(
@@ -973,19 +996,15 @@ class DataFetcherManager:
         """Get ZT *reasons* (涨停原因) — the 2026-09-03 successor to ``get_zt_pool``
         for the dedicated ``DataCapability.STOCK_ZT_REASON``.
 
-        Zzshare is the sole provider (single upstream call to
-        ``review_uplimit_reason``). The persistence layer is not
-        involved — this endpoint always serves fresh per-day upstream
-        data; the ``refresh`` flag is accepted for API symmetry with
-        /zt-pools but currently has no effect on the upstream call
-        pattern (zzshare has no internal cache-key to bypass).
+        Zzshare's ``review_uplimit_reason`` is the default primary. fuyao
+        uses its paginated limit-up pool. Results are fetched per date
+        without SQLite persistence. The ``refresh`` argument is accepted
+        for symmetry with /zt-pools.
 
         Returns:
             Tuple of ``(stocks, source, warning)``:
-            - ``stocks`` is the upstream per-stock list shaped by
-              ``ZzshareFetcher.get_zt_reason``.
-            - ``source`` is the serving fetcher name (always ``"zzshare"``
-              today; the contract is in place for a future failover).
+            - ``stocks`` is the normalized per-stock reason list.
+            - ``source`` is the serving fetcher name.
             - ``warning`` is reserved (always ``None`` for now).
         """
         from datetime import date as date_cls
@@ -998,7 +1017,7 @@ class DataFetcherManager:
         del refresh  # accepted for API symmetry; not threaded downstream
 
         def _fetch(fetcher: BaseFetcher) -> list[dict] | None:
-            return fetcher.get_zt_reason(query_date)
+            return _validate_limit_rows(fetcher.get_zt_reason(query_date))
 
         stocks, origin = self._with_failover(
             DataCapability.STOCK_ZT_REASON,
@@ -1006,6 +1025,7 @@ class DataFetcherManager:
             f"ZT reasons {query_date}",
             _fetch,
             return_source=True,
+            accept_empty_list_from="FuyaoFetcher",
         )
         # ZT-reasons has no persistence layer, so ``warning`` is reserved
         # (always None today); the route unpacks a 3-tuple mirroring

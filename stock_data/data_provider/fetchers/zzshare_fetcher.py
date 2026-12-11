@@ -623,8 +623,7 @@ class ZzshareFetcher(SDKFetcherMixin, BaseFetcher):
         same upstream payload but renames for callers that consume the
         capability as "reason data" rather than "ZT pool data" and carries
         the ``reason`` headline field (the upstream's own per-row
-        attribution text). Driven by ``DataCapability.STOCK_ZT_REASON``;
-        only provider is Zzshare.
+        attribution text). Driven by ``DataCapability.STOCK_ZT_REASON``.
 
         Upstream returns a plate-grouped structure: ``list[dict]`` where
         each dict has ``{plate_code, plate_name, plate_score, stocks: list[dict]}``.
@@ -638,9 +637,7 @@ class ZzshareFetcher(SDKFetcherMixin, BaseFetcher):
           (zzshare's review_uplimit_reason doesn't expose them).
 
         Falls back gracefully: empty upstream (no token / no data) →
-        ``None`` so the manager failover chain can attempt other fetchers
-        (none currently back this capability, but the contract is in
-        place for future additions).
+        ``None`` so the manager failover chain can attempt fuyao.
         """
         self._ensure_api()
         api = self.__class__._api

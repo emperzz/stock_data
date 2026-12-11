@@ -926,12 +926,18 @@ class ZTPoolStock(BaseModel):
         default=None, description="Consecutive limit-up count (涨停连板数) / 连续跌停次数"
     )
     first_seal_time: str | None = Field(default=None, description="First seal time (HH:mm:ss)")
-    last_seal_time: str | None = Field(default=None, description="Last seal time (HH:mm:ss)")
+    last_seal_time: str | None = Field(
+        default=None, description="Last seal time (HH:mm:ss), null when unavailable"
+    )
     seal_amount: float | None = Field(
         default=None, description="Seal amount (封板资金/封单资金, 元)"
     )
-    seal_count: int | None = Field(default=None, description="Seal break count (炸板次数)")
-    zt_count: str | None = Field(default=None, description="Limit-up statistics (x天/y板)")
+    seal_count: int | None = Field(
+        default=None, description="Number of times the seal opened (开板/炸板次数)"
+    )
+    zt_count: str | None = Field(
+        default=None, description="Limit-up statistics or streak text (e.g. 5天4板, 首板)"
+    )
 
 
 class ZTPoolResponse(BaseModel):
@@ -945,7 +951,7 @@ class ZTPoolResponse(BaseModel):
     )
     source: str = Field(
         default="",
-        description="数据来源 fetcher 名 或 'persistence' (历史日期的池数据从 SQLite 读取)",
+        description="实际服务的 fetcher 名；从 SQLite 读取时为 'persistence'",
     )
     warning: str | None = Field(
         default=None,
@@ -957,28 +963,8 @@ class ZTPoolResponse(BaseModel):
     )
 
 
-# ----------------------------------------------------------------------------
-# ZT (涨停原因) — 2026-09-03 新增
-#
-# Distinct from /zt-pools: 这份数据来自 zzshare 的 review_uplimit_reason
-# 上游,作为 ``DataCapability.STOCK_ZT_REASON`` 的唯一 provider。字段集
-# 缩减到 zzshare 上游真实暴露的列 (无 amount / total_mv / first_seal_time /
-# seal_count — 这些都是 /zt-pools 走 akshare+zhitu 时有的字段, zzshare 的
-# 涨停原因行本身没有)。新增 ``reason`` 字段承载上游文本质因。
-#
-# 涨跌停时间语义: zzshare ``up_limit_time`` 是**最后一次**封板时刻, 不是
-# 第一次. 故 ``first_seal_time`` 不存在 / ``last_seal_time`` 承载 upstream
-# up_limit_time. (see 2026-09-03 refactor 笔记)
-# ----------------------------------------------------------------------------
-
-
 class ZTReasonStock(BaseModel):
-    """涨停个股 + 上游涨停原因 (zzshare review_uplimit_reason).
-
-    Distinct from ZTPoolStock in field set: dropped the upstream-absent
-    columns (amount / total_mv / seal_count / first_seal_time) and
-    added the upstream ``reason`` field.
-    """
+    """涨停个股及上游归因，来自 zzshare 或 fuyao。"""
 
     code: str = Field(description="Stock code")
     name: str = Field(default="", description="Stock name")
@@ -986,27 +972,18 @@ class ZTReasonStock(BaseModel):
     change_pct: float | None = Field(default=None, description="Change percent")
     circ_mv: float | None = Field(default=None, description="Float market cap (元)")
     turnover_rate: float | None = Field(
-        default=None, description="Real turnover rate (%; upstream turnover_ration_real)"
+        default=None, description="Real turnover rate (%), null when unavailable"
     )
     lb_count: int | None = Field(default=None, description="Consecutive limit-up count (连板数)")
     last_seal_time: str | None = Field(
         default=None,
-        description=(
-            "Last seal time HH:MM:SS (from upstream up_limit_time — per 2026-09-03 "
-            "refactor note, up_limit_time represents the LAST seal, not the first). "
-            "first_seal_time is intentionally absent for this capability."
-        ),
+        description="Last seal time (HH:MM:SS) from zzshare, null with the fuyao fallback",
     )
-    seal_amount: float | None = Field(
-        default=None, description="Seal (封板) amount (元; fengdan_money)"
-    )
+    seal_amount: float | None = Field(default=None, description="Seal amount (封单金额, 元)")
     zt_count: str | None = Field(default=None, description="Limit-up stats (e.g. '首板' / '3连板')")
     reason: str | None = Field(
         default=None,
-        description=(
-            "涨停原因文本 (upstream ``reason`` field on review_uplimit_reason). "
-            "Non-null iff zzshare exposed a reason row upstream."
-        ),
+        description="上游涨停原因文本，缺失时为 null",
     )
 
 
@@ -1024,7 +1001,7 @@ class ZTReasonResponse(BaseModel):
     )
     source: str = Field(
         default="",
-        description="数据来源 fetcher 名 (此端点固定为 'zzshare' — 是 STOCK_ZT_REASON 唯一 provider)",
+        description="实际服务的 fetcher 名，默认由 zzshare 优先提供，fuyao 后备",
     )
 
 
