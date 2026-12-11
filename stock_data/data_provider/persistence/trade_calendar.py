@@ -19,6 +19,12 @@ logger = logging.getLogger(__name__)
 
 _schema_initialized_paths: set[str] = set()
 
+# Some calendars include weekdays before the first mainland exchange opened.
+FIRST_A_SHARE_TRADE_DATE = date(1990, 12, 19)
+# The legacy calendar starting before the exchange opened also included
+# historical weekdays that are absent from both the Akshare and fuyao calendars.
+_LEGACY_CALENDAR_RELIABLE_FROM = "2013-01-01"
+
 
 def init_schema() -> None:
     """Initialize the trade calendar table.
@@ -66,7 +72,7 @@ def get_cached_calendar() -> tuple[list, str]:
     return dates, origin
 
 
-def update_cached_calendar(dates: list) -> int:
+def update_cached_calendar(dates: list, *, preserve_coverage: bool = False) -> int:
     """Atomic full-replace of the trade calendar cache.
 
     Deletes all existing rows, then inserts the provided dates.
@@ -74,9 +80,10 @@ def update_cached_calendar(dates: list) -> int:
 
     Args:
         dates: List of trade dates as strings (YYYY-MM-DD)
+        preserve_coverage: Reject a narrower fallback snapshot atomically.
 
     Returns:
-        Number of dates inserted.
+        Number of dates inserted, or zero if no snapshot was accepted.
     """
     if not dates:
         return 0
@@ -89,6 +96,24 @@ def update_cached_calendar(dates: list) -> int:
             cursor = conn.cursor()
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+            if preserve_coverage:
+                cursor.execute("BEGIN IMMEDIATE")
+                existing = [
+                    row[0]
+                    for row in cursor.execute(
+                        "SELECT trade_date FROM trade_calendar ORDER BY trade_date"
+                    )
+                ]
+                if existing:
+                    first_trade = FIRST_A_SHARE_TRADE_DATE.isoformat()
+                    first = next((day for day in existing if day >= first_trade), None)
+                    if first is not None and (min(dates) > first or max(dates) < existing[-1]):
+                        return 0
+                    trusted_from = (
+                        _LEGACY_CALENDAR_RELIABLE_FROM if existing[0] < first_trade else first_trade
+                    )
+                    if {day for day in existing if day >= trusted_from}.difference(dates):
+                        return 0
             cursor.execute("DELETE FROM trade_calendar")
 
             cursor.executemany(

@@ -109,7 +109,7 @@ def get_stock_list(market: str, refresh: bool = False, *, manager) -> tuple[list
     - No local cache -> fetch from upstream and cache
     - First call of the day -> force refresh
     - refresh=True -> force refresh
-    - Otherwise -> return cached data
+    - Otherwise, or when the upstream returns no list -> return cached data
 
     Args:
         market: Public market tag (csi/hk/us). A-shares are ``csi`` —
@@ -146,8 +146,10 @@ def get_stock_list(market: str, refresh: bool = False, *, manager) -> tuple[list
     if stocks:
         update_cached_stocks(public_market, stocks)
         logger.info(f"[StockCache] Refreshed {len(stocks)} stocks for market={public_market}")
+        return stocks, fetcher_source
 
-    return stocks, fetcher_source
+    cached = _read_from_db(public_market)
+    return (cached, "persistence") if cached else (stocks, fetcher_source)
 
 
 def get_stock_name(code: str, market: str | None = None, manager=None) -> str:

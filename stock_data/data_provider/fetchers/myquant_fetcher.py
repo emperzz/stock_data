@@ -400,7 +400,7 @@ class MyquantFetcher(SDKFetcherMixin, BaseFetcher):
         ``sec_type1`` semantics broaden. Matches the Baostock filter
         convention (utils/normalize.A_SHARE_STOCK_PREFIXES).
         """
-        if market != "csi":
+        if market not in ("csi", "cn"):
             return []
         if not self.is_available():
             return []

@@ -384,7 +384,7 @@ class ZhituFetcher(BaseFetcher):
             failure / parse error. Empty list (not raise) keeps the
             failover loop alive so the next fetcher can try.
         """
-        if market != "csi":
+        if market not in ("csi", "cn"):
             return []
         if not self.is_available():
             logger.warning("[ZhituFetcher] ZHITU_TOKEN not configured")

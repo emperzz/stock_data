@@ -23,14 +23,21 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-_FUYAO_NEWS_FALLBACKS = {DataCapability.NEWS_FLASH.name, DataCapability.ANNOUNCEMENT.name}
+_FUYAO_LAST_RESORT_CAPABILITIES = {
+    DataCapability.NEWS_FLASH.name,
+    DataCapability.ANNOUNCEMENT.name,
+    DataCapability.TRADE_CALENDAR.name,
+    DataCapability.STOCK_LIST.name,
+}
 
 
 def fetcher_routing_key(
     name: str, priority: int, capabilities: Collection[str]
 ) -> tuple[bool, int]:
-    """Keep fuyao behind existing providers on the flash and notice routes."""
-    last_resort = name == "FuyaoFetcher" and not _FUYAO_NEWS_FALLBACKS.isdisjoint(capabilities)
+    """Keep fuyao behind existing providers for designated fallback capabilities."""
+    last_resort = name == "FuyaoFetcher" and not _FUYAO_LAST_RESORT_CAPABILITIES.isdisjoint(
+        capabilities
+    )
     return last_resort, priority
 
 
@@ -866,7 +873,7 @@ class DataFetcherManager:
         """Get A-share trade calendar with automatic failover.
 
         Tries each fetcher's get_trade_calendar() in priority order.
-        Zzshare (P2) → Akshare (P3) → Myquant (P9) is the failover chain
+        Default chain: Zzshare (P2) → Akshare (P3) → Myquant (P9) → fuyao
         (Baostock used to be P1 but its ``query_trade_dates`` only returns
         dates through today; removed 2026-07-21 so the cache can extend to
         the year-end via Zzshare / Akshare / Myquant). On success, the
@@ -887,10 +894,14 @@ class DataFetcherManager:
 
         def _fetch_and_persist(fetcher: BaseFetcher) -> list[str] | None:
             dates = fetcher.get_trade_calendar()
-            if dates:
+            if not dates:
+                return None
+            if fetcher.name == "FuyaoFetcher":
+                if not update_cached_calendar(dates, preserve_coverage=True):
+                    raise DataFetchError("fuyao trade calendar would narrow cached coverage")
+            else:
                 update_cached_calendar(dates)
-                return sorted(dates)
-            return None
+            return sorted(dates)
 
         try:
             dates, fetcher_source = self._with_failover(

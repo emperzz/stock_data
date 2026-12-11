@@ -399,13 +399,27 @@ GET /api/v1/calendar?refresh=true
 **Response:**
 ```json
 {
-  "trade_dates": ["2026-05-07", "2026-05-08", "2026-05-09", ...],
-  "latest_date": "2026-05-09",
-  "total": 245
+  "trade_dates": ["2026-05-07", "2026-05-08"],
+  "latest_date": "2026-05-08",
+  "total": 2
 }
 ```
 
-**Note:** Returns A-share trade calendar. Data is cached in SQLite and refreshed when cache is stale.
+The default refresh order is Zzshare → Akshare → Myquant → fuyao. The
+endpoint reads from SQLite when the cache reaches today's Shanghai date.
+It tries to refresh when the cache is empty or ends before today, or when
+`refresh=true`. A failed upstream refresh falls back to any saved dates.
+
+The [fuyao calendar](https://fuyao.aicubes.cn/docs/api-reference/calendar/)
+requests January 1, 1990 through December 31 of the current Shanghai year
+by default. Set `TRADE_CALENDAR_START_YEAR` or `TRADE_CALENDAR_END_YEAR` to
+change the requested years. The response contains only trading dates
+reported by the upstream, including future dates it supplies in the
+requested range. A failed segment, a detected coverage gap, or a result
+that would remove known sessions keeps the current SQLite calendar in
+place. A legacy cache containing dates before the first mainland exchange
+opened can have its historical dates through 2012 corrected by fuyao
+when the historical range is covered.
 
 ---
 
@@ -490,7 +504,6 @@ GET /api/v1/indices
 
 ```bash
 GET /api/v1/stocks?market=csi
-GET /api/v1/stocks?market=csi&refresh=true
 GET /api/v1/stocks?market=csi&offset=0&limit=100
 ```
 
@@ -498,9 +511,11 @@ GET /api/v1/stocks?market=csi&offset=0&limit=100
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `market` | string | Required | Market: `csi` (A股), `hk` (港股), `us` (美股) |
-| `refresh` | bool | `false` | If `true`, fetch latest from upstream and update cache |
+| `include_quote` | bool | `false` | Include a full-market realtime quote snapshot, available for `csi` |
+| `sort_by` | string | — | Quote field for sorting. Requires `include_quote=true` |
+| `sort_order` | string | `desc` | `asc` or `desc` |
 | `offset` | int | 0 | Pagination offset |
-| `limit` | int | 100 | Page size (1-1000) |
+| `limit` | int | 100 | Page size (1–10,000) |
 
 > **Note:** A-shares are exposed as `csi`. The legacy `cn` tag is an
 > internal fetcher convention and is NOT a valid value here.
@@ -516,10 +531,22 @@ GET /api/v1/stocks?market=csi&offset=0&limit=100
 
 `exchange` is `"SH"` / `"SZ"` / `"BJ"` when known, else `null`.
 
-**Caching behavior:**
-- First call fetches from upstream (Zzshare primary → Akshare / Zhitu / Myquant fallback; Tushare has no STOCK_LIST capability)
-- Subsequent calls return cached data (~50ms)
-- Use `refresh=true` to force update from upstream
+The metadata list refreshes per market on the first call of the day and
+when its SQLite cache is empty. For A-shares, the default order is Zzshare →
+Akshare → Zhitu → Myquant → fuyao. A failed refresh serves the saved list
+for the requested market, when available. Item `source` identifies the serving
+fetcher by class name or is `"persistence"` for a SQLite read. The route
+rejects the `refresh` query parameter.
+
+The [fuyao ticker list](https://fuyao.aicubes.cn/docs/api-reference/ticker-list/)
+provides A-share metadata for Shanghai, Shenzhen, and Beijing. It replaces the
+cached A-share list after all pages have been validated and all three
+exchanges are represented. The upstream reports the end of pagination with
+a short page and supplies no total for comparison. The adapter excludes
+records with a future listing date or a past end or last trading date
+when supplied. Beijing codes are returned as supplied, including the
+`920xxx` series. The `include_quote=true` path uses its realtime snapshot
+providers.
 
 **Cached data location:** `stock_data/stock_cache.db` (SQLite). Override via `STOCK_CACHE_DB_PATH` environment variable. See [Persistence](README.md#persistence-on-disk-sqlite-store) in the README.
 

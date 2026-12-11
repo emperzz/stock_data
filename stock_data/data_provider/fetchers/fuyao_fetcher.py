@@ -1,4 +1,4 @@
-"""fuyao REST adapter for news, boards, A-share financial history and limit pools.
+"""fuyao REST adapter for A-share reference data, financial history, boards and news.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
@@ -8,6 +8,9 @@ A-share announcements use the full exchange-suffixed code and opaque next_ctime.
 The quarterly income endpoint includes annual statements. Amounts are fiscal
 year-to-date, and historical rows can carry the date of a later filing that
 supplied comparative figures. Only confirmed adjacent periods can be differenced.
+The trade calendar uses explicit closed Shanghai date ranges, up to ten
+calendar years per request. Ticker metadata uses offset pagination, with up
+to 10,000 rows per page. The response timestamp can vary between pages.
 The three limit pools require a Shanghai-midnight trading date. Their timestamps
 describe data readiness and may differ between pages for the same trading date.
 """
@@ -34,6 +37,12 @@ _INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements
 _SPECIAL_DATA_URL = "https://fuyao.aicubes.cn/api/a-share/special-data"
 _LIMIT_POOL_PATHS = {"zt": "limit-up-pool", "dt": "limit-down-pool", "zbgc": "limit-break-pool"}
 _LIMIT_POOL_PAGE_SIZE = 200
+_CALENDAR_URL = "https://fuyao.aicubes.cn/api/a-share/calendar/trading-days"
+_TICKER_LIST_URL = "https://fuyao.aicubes.cn/api/meta/tickers/list"
+_TICKER_PAGE_SIZE = 10000
+_A_SHARE_EXCHANGES = {"SH", "SZ", "BJ"}
+# The historical series includes closures up to 20 days between sessions.
+_MAX_CALENDAR_GAP = timedelta(days=21)
 _FLASH_TAGS = (
     21103,
     21105,
@@ -67,6 +76,61 @@ def _local_date(timestamp_ms: int) -> date:
 
 def _shanghai_midnight_ms(day: date) -> int:
     return int(datetime.combine(day, time.min, SHANGHAI_TZ).timestamp()) * 1000
+
+
+def _calendar_date(item: object, start: date, end: date) -> date:
+    if not isinstance(item, dict):
+        raise DataFetchError("fuyao returned an invalid calendar row")
+    day = _local_date(item.get("date_ms"))
+    if (
+        item.get("date") != day.strftime("%Y%m%d")
+        or not max(start, trade_calendar.FIRST_A_SHARE_TRADE_DATE) <= day <= end
+        or day.weekday() >= 5
+    ):
+        raise DataFetchError("fuyao returned an inconsistent trading date")
+    return day
+
+
+def _ticker_date(value: object) -> date | None:
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str):
+            day = date.fromisoformat(value)
+            if day.isoformat() == value:
+                return day
+    except ValueError:
+        pass
+    raise DataFetchError("fuyao returned an invalid ticker lifecycle date")
+
+
+def _a_share_ticker(item: object, today: date) -> tuple[dict, bool]:
+    if not isinstance(item, dict) or item.get("asset_type") != "a-share":
+        raise DataFetchError("fuyao returned a non-A-share ticker in the A-share list")
+    symbol, ticker, name = (item.get(key) for key in ("thscode", "ticker", "name"))
+    if not isinstance(symbol, str) or not isinstance(ticker, str) or not isinstance(name, str):
+        raise DataFetchError("fuyao returned invalid ticker metadata")
+    raw_code, _, exchange = symbol.strip().upper().partition(".")
+    code = normalize_stock_code(symbol)
+    declared = item.get("exchange")
+    if (
+        code != raw_code
+        or not re.fullmatch(r"[0-9]{6}", code)
+        or ticker.strip() != code
+        or code_to_exchange(code) != exchange
+        or not isinstance(declared, str)
+        or declared.strip().upper() != exchange
+        or not name.strip()
+    ):
+        raise DataFetchError("fuyao returned an inconsistent A-share ticker identity")
+
+    listed = _ticker_date(item.get("list_date"))
+    end = _ticker_date(item.get("end_date"))
+    last_trade = _ticker_date(item.get("last_trade_date"))
+    inactive = (listed is not None and listed > today) or any(
+        day is not None and day < today for day in (end, last_trade)
+    )
+    return {"code": code, "name": name.strip(), "exchange": exchange}, not inactive
 
 
 def _limit_time(value: object) -> str | None:
@@ -301,7 +365,7 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
 
 
 class FuyaoFetcher(BaseFetcher):
-    """Token-backed provider for news, boards, A-share financial history and limit pools."""
+    """Token-backed provider for A-share reference data, financial history, boards and news."""
 
     name = "FuyaoFetcher"
     priority = int(os.getenv("FUYAO_PRIORITY", "7"))
@@ -318,6 +382,8 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.STOCK_FINANCIAL_SERIES
         | DataCapability.STOCK_ZT_POOL
         | DataCapability.STOCK_ZT_REASON
+        | DataCapability.TRADE_CALENDAR
+        | DataCapability.STOCK_LIST
     )
 
     def __init__(self) -> None:
@@ -370,6 +436,101 @@ class FuyaoFetcher(BaseFetcher):
             raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
+
+    def get_trade_calendar(self) -> list[str]:
+        """Fetch the configured A-share calendar range in nonoverlapping year segments."""
+        today = date.fromisoformat(shanghai_today())
+        try:
+            start_year = int(
+                os.getenv("TRADE_CALENDAR_START_YEAR")
+                or os.getenv("MYQUANT_CALENDAR_START_YEAR")
+                or str(_A_SHARE_HISTORY_START.year)
+            )
+            end_year = int(os.getenv("TRADE_CALENDAR_END_YEAR") or str(today.year))
+            start = max(date(start_year, 1, 1), _A_SHARE_HISTORY_START)
+            end = date(end_year, 12, 31)
+        except ValueError:
+            raise DataFetchError("fuyao trade calendar has an invalid configured year") from None
+        required_start = max(start, trade_calendar.FIRST_A_SHARE_TRADE_DATE)
+        required_end = min(end, today)
+        if required_end < required_start:
+            raise DataFetchError("fuyao trade calendar has an invalid configured range")
+
+        days: set[date] = set()
+        while start <= end:
+            segment_end = date(min(start.year + 9, end_year), 12, 31)
+            data = self._request(
+                _CALENDAR_URL,
+                {
+                    "start_date": start.strftime("%Y%m%d"),
+                    "end_date": segment_end.strftime("%Y%m%d"),
+                },
+                "trade calendar",
+            )
+            items = data.get("item") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise DataFetchError("fuyao returned an invalid calendar segment")
+            days.update(_calendar_date(item, start, segment_end) for item in items)
+            if segment_end == end:
+                break
+            start = segment_end + timedelta(days=1)
+
+        ordered = sorted(days)
+        if (
+            not ordered
+            or ordered[0] > required_start + _MAX_CALENDAR_GAP
+            or (
+                required_start == trade_calendar.FIRST_A_SHARE_TRADE_DATE
+                and ordered[0] != required_start
+            )
+            or ordered[-1] < required_end - _MAX_CALENDAR_GAP
+            or any(b - a > _MAX_CALENDAR_GAP for a, b in zip(ordered, ordered[1:], strict=False))
+        ):
+            raise DataFetchError("fuyao returned incomplete trade calendar coverage")
+        return [day.isoformat() for day in ordered]
+
+    def get_all_stocks(self, market: str = "cn") -> list[dict]:
+        """Fetch an entire active A-share ticker snapshot before returning any rows."""
+        if market not in ("csi", "cn"):
+            return []
+
+        today = date.fromisoformat(shanghai_today())
+        rows = []
+        seen = set()
+        overlap = None
+        while True:
+            data = self._request(
+                _TICKER_LIST_URL,
+                {
+                    "asset_type": "a-share",
+                    "offset": max(0, len(seen) - 1),
+                    "limit": _TICKER_PAGE_SIZE,
+                },
+                "A-share ticker list",
+            )
+            items = data.get("item") if isinstance(data, dict) else None
+            if not isinstance(items, list) or len(items) > _TICKER_PAGE_SIZE:
+                raise DataFetchError("fuyao returned an invalid ticker list page")
+            # Re-read the last row to check that the next page joins at the
+            # expected offset. The upstream timestamp is not a snapshot ID.
+            if overlap is not None and (not items or items[0] != overlap):
+                raise DataFetchError("fuyao ticker list pages do not join at the requested offset")
+
+            for item in items[1 if overlap is not None else 0 :]:
+                stock, active = _a_share_ticker(item, today)
+                code = stock["code"]
+                if code in seen:
+                    raise DataFetchError("fuyao ticker list contains a repeated stock code")
+                seen.add(code)
+                if active:
+                    rows.append(stock)
+            if len(items) < _TICKER_PAGE_SIZE:
+                break
+            overlap = items[-1]
+
+        if {row["exchange"] for row in rows} != _A_SHARE_EXCHANGES:
+            raise DataFetchError("fuyao ticker list does not cover SH, SZ and BJ")
+        return sorted(rows, key=lambda row: row["code"])
 
     def _read_limit_pool(self, pool_type: str, day: str) -> dict[str, dict]:
         """Collect a complete, consistently paginated pool keyed by canonical code."""

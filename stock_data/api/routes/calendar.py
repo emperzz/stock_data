@@ -1,9 +1,8 @@
 """Calendar endpoints."""
 
-from datetime import datetime
-
 from fastapi import Query
 
+from ...data_provider.utils.market_time import shanghai_today
 from ..endpoint_meta import endpoint_meta
 from ..schemas import TradeCalendarResponse
 from ._router import router
@@ -36,7 +35,7 @@ def get_trade_calendar(
     - Cache is empty
     - Cached latest date is before today (data may be stale)
 
-    Failover chain for refresh: Zzshare (P2) → Akshare (P3) → Myquant (P9).
+    Failover chain for refresh: Zzshare (P2) → Akshare (P3) → Myquant (P9) → fuyao.
     Baostock used to serve this (P1) but its ``query_trade_dates`` only returns
     dates through today, so it was removed from the chain on 2026-07-21 —
     without this change the cache would never extend past today.
@@ -46,7 +45,7 @@ def get_trade_calendar(
         get_latest_cached_trade_date,
     )
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = shanghai_today()
 
     # Check if refresh is needed
     should_refresh = refresh
