@@ -1525,19 +1525,35 @@ GET /api/v1/stocks/{code}/business-composition?category=product&report_date=2026
 GET /api/v1/stocks/{code}/dividend?page_size=20
 ```
 
+`page_size` 取值 1–100，默认 20。`date` 为除权除息日，`bonus_rmb` 为每股税前
+现金红利（元），`bonus_ratio` 和 `transfer_ratio` 分别为每 10 股的送股和转增股数。
+默认顺序为 Baostock → 智图 → 东方财富 → fuyao。fuyao 需要 `FUYAO_TOKEN`，
+`FUYAO_ENABLED=false` 时跳过，命中时 `source` 为 `FuyaoFetcher`。
+
+fuyao 的复权因子接口覆盖沪、深、北交所已收录的 A 股。后备限于上海日期已过、现金红利为正、
+送转比例明确为零的事件。`plan` 为 `实施`，现金金额直接使用税前元/股，按除权除息日从新到旧
+应用 `page_size`。除权除息日当天及未来的记录暂不计入。
+[fuyao 复权因子接口](https://fuyao.aicubes.cn/docs/api-reference/corporate-actions/)
+
+实测表明 `per_share_bonus` 汇总送股与转增，同次派现、送股和转增可合在一行。
+上游没有独立的事件类型、股权登记日或实施进度字段。复权因子也包含配股，实测有现金和送转均为零的行，
+这类行不参与分红分页。如果请求的最近记录中有正送转比例，或分红日期出现多行且至少一行有分派，
+fuyao 按上游失败处理，避免返回缺少送转字段的记录或跳过该日后用旧记录补齐。
+所有候选均返回空数据时，接口返回空 `records` 及空 `source`。如果没有可用候选，或候选出现失败且没有数据可返回，接口返回 HTTP 503。
+
 ```json
 {
   "code": "600519",
   "records": [
     {
-      "date": "2025-06-19",
-      "bonus_rmb": 21.91,
+      "date": "2025-06-26",
+      "bonus_rmb": 27.673,
       "transfer_ratio": 0,
       "bonus_ratio": 0,
-      "plan": "实施完成"
+      "plan": "实施"
     }
   ],
-  "source": "eastmoney"
+  "source": "FuyaoFetcher"
 }
 ```
 

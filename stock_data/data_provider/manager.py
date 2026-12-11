@@ -32,6 +32,7 @@ _FUYAO_LAST_RESORT_CAPABILITIES = {
     DataCapability.INDEX_KLINE.name,
     DataCapability.STOCK_REALTIME_QUOTE.name,
     DataCapability.INDEX_REALTIME_QUOTE.name,
+    DataCapability.DIVIDEND.name,
 }
 
 
@@ -1458,6 +1459,7 @@ class DataFetcherManager:
         op_label: str | None = None,
         empty_is_failure: bool = False,
         empty_ok: bool = False,
+        exclude_fetchers: Collection[str] = (),
     ) -> Any:
         """CSI-market capability routing boilerplate.
 
@@ -1479,7 +1481,8 @@ class DataFetcherManager:
         candidates = [
             fetcher
             for fetcher in self._filter_by_capability("csi", capability)
-            if callable(getattr(fetcher, method_name, None))
+            if fetcher.name not in exclude_fetchers
+            and callable(getattr(fetcher, method_name, None))
         ]
         return self._with_failover(
             capability,
@@ -1533,7 +1536,14 @@ class DataFetcherManager:
         )
 
     def get_dividend(self, code: str, page_size: int = 20) -> tuple[list[dict], str]:
-        return self._route_cap(DataCapability.DIVIDEND, "get_dividend", code, page_size)
+        # Preserve the existing candidate chain outside the A-share fallback's scope.
+        return self._route_cap(
+            DataCapability.DIVIDEND,
+            "get_dividend",
+            code,
+            page_size,
+            exclude_fetchers=("FuyaoFetcher",) if market_tag(code) != "csi" else (),
+        )
 
     def get_tick_trades(
         self, code: str, trade_date: str, market_date: str | None = None

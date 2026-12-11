@@ -21,6 +21,8 @@ and a ten-year request window. Standard A-share indices support unadjusted daily
 bars within the last five Shanghai calendar years. Stock snapshots paginate the
 code table when no symbol is supplied. A page timestamp describes readiness, and
 individual quotes can lack a price or other fields.
+Adjustment factors include cash, combined stock dividends and capital transfers,
+and rights issues. They can include dates before the distribution is effective.
 """
 
 import math
@@ -50,6 +52,10 @@ _KLINE_ADJUSTMENTS = {"": "none", "qfq": "forward", "hfq": "backward"}
 _INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements"
 _SPECIAL_DATA_URL = "https://fuyao.aicubes.cn/api/a-share/special-data"
 _DRAGON_TIGER_PATH = "dragon-tiger-list"
+_ADJUSTMENT_FACTORS_URL = (
+    "https://fuyao.aicubes.cn/api/a-share/corporate-actions/adjustment-factors"
+)
+_NO_COVERAGE = object()
 _LIMIT_POOL_PATHS = {"zt": "limit-up-pool", "dt": "limit-down-pool", "zbgc": "limit-break-pool"}
 _LIMIT_POOL_PAGE_SIZE = 200
 _CALENDAR_URL = "https://fuyao.aicubes.cn/api/a-share/calendar/trading-days"
@@ -95,6 +101,16 @@ def _local_date(timestamp_ms: object) -> date:
 
 def _shanghai_midnight_ms(day: date) -> int:
     return int(datetime.combine(day, time.min, SHANGHAI_TZ).timestamp()) * 1000
+
+
+def _dividend_amount(value: object) -> float:
+    try:
+        amount = safe_float(value) if type(value) in (int, float) else None
+    except OverflowError:
+        amount = None
+    if amount is None or amount < 0:
+        raise DataFetchError("fuyao returned an invalid adjustment factor amount")
+    return amount
 
 
 def _calendar_date(item: object, start: date, end: date) -> date:
@@ -540,6 +556,7 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.STOCK_REALTIME_QUOTE
         | DataCapability.INDEX_REALTIME_QUOTE
         | DataCapability.DRAGON_TIGER
+        | DataCapability.DIVIDEND
     )
 
     def __init__(self) -> None:
@@ -572,7 +589,13 @@ class FuyaoFetcher(BaseFetcher):
         return _supports_price_window(start, end, today, asset)
 
     def _request(
-        self, url: str, params: dict, label: str, *, empty_on_unknown_thscode: bool = False
+        self,
+        url: str,
+        params: dict,
+        label: str,
+        *,
+        empty_on_unknown_thscode: bool = False,
+        empty_business_responses: tuple[tuple[int, str], ...] = (),
     ):
         if not self.is_available():
             raise DataFetchError("FUYAO_TOKEN is not set")
@@ -606,6 +629,8 @@ class FuyaoFetcher(BaseFetcher):
         ):
             return {"item": []}
         if code != 0:
+            if (code, payload.get("message")) in empty_business_responses:
+                return _NO_COVERAGE
             raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
@@ -998,6 +1023,74 @@ class FuyaoFetcher(BaseFetcher):
         for stock in stocks:
             stock["net_buy_wan"] = round(stock["net_buy_wan"], 1)
         return {"date": actual_date, "total": len(stocks), "stocks": stocks}
+
+    def get_dividend(self, code: str, page_size: int = 20) -> list[dict]:
+        """Serve the requested history only when its distributions are pure cash."""
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+        try:
+            thscode = _stock_thscode(code)
+        except ValueError:
+            return []
+        data = self._request(
+            _ADJUSTMENT_FACTORS_URL,
+            {"thscode": thscode},
+            "adjustment factors",
+            empty_business_responses=(
+                (1002, f"Unknown thscode: {thscode}"),
+                (3002, f"No adjustment events for thscode={thscode}"),
+            ),
+        )
+        if data is _NO_COVERAGE:
+            return []
+        if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+            raise DataFetchError("fuyao returned invalid adjustment factor data")
+        ticker = thscode.split(".")[0]
+        if data.get("thscode") != thscode or data.get("ticker") != ticker:
+            raise DataFetchError("fuyao returned an inconsistent adjustment factor symbol")
+
+        today = date.fromisoformat(shanghai_today())
+        events: dict[date, list[tuple[float, float]]] = {}
+        for item in data["item"]:
+            if not isinstance(item, dict) or item.get("ticker") != ticker:
+                raise DataFetchError("fuyao returned an invalid adjustment factor row")
+            timestamp = item.get("ex_date_ms")
+            day = _local_date(timestamp)
+            if day < _A_SHARE_HISTORY_START or timestamp != _shanghai_midnight_ms(day):
+                raise DataFetchError("fuyao returned an invalid ex-dividend date")
+            cash = _dividend_amount(item.get("dividend_per_share"))
+            shares = _dividend_amount(item.get("per_share_bonus"))
+            if day < today:
+                events.setdefault(day, []).append((cash, shares))
+
+        records = []
+        limit = max(1, min(page_size, 100))
+        for day in sorted(events, reverse=True):
+            rows = events[day]
+            # Rights issues can appear with both fields explicitly zero.
+            if not any(cash or shares for cash, shares in rows):
+                continue
+            if len(rows) != 1:
+                raise DataFetchError(
+                    "fuyao returned multiple adjustment factors on a dividend date"
+                )
+            cash, shares = rows[0]
+            # The factor combines stock dividends and capital transfers. Skipping it
+            # would silently replace an unrepresentable distribution with an older one.
+            if shares > 0:
+                raise DataFetchError("fuyao cannot separate stock dividends and capital transfers")
+            records.append(
+                {
+                    "date": day.isoformat(),
+                    "bonus_rmb": cash,
+                    "transfer_ratio": 0.0,
+                    "bonus_ratio": 0.0,
+                    "plan": "实施",
+                }
+            )
+            if len(records) == limit:
+                break
+        return records
 
     def get_financial_history(
         self, code: str, start_date: str | None = None, end_date: str | None = None
