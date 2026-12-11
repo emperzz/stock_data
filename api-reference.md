@@ -11,6 +11,16 @@ All endpoints are versioned under `/api/v1/...` **except** `/healthz`,
 which is mounted at the root (k8s/lb convention). The `/explorer/` UI
 and `/control/*` management API are described under [API Explorer](README.md#api-explorer).
 
+### Stock code aliases
+
+The per-stock dragon-tiger, margin, block-trade, holder-num, dividend,
+fund-flow, fund-flow/daily, reports, announcements, news, and boards routes
+accept A-share codes such as `000001`, `SZ000001`, and `000001.SZ`.
+The same forms are accepted in `stock_codes` for `POST /boards/relationships`
+and in `codes` for `POST /agent/stocks/board-overlap` and
+`POST /agent/stocks/batch-profile`. These routes use the six-digit code for
+data lookups, cache keys, and stock codes in JSON and Markdown responses.
+
 ### Health Check
 
 ```bash
@@ -559,6 +569,7 @@ GET /api/v1/stocks?market=csi&offset=0&limit=100
 ]
 ```
 
+For A-shares, `code` is a six-digit string with leading zeroes preserved.
 `exchange` is `"SH"` / `"SZ"` / `"BJ"` when known, else `null`.
 
 The metadata list refreshes per market on the first call of the day and
@@ -920,7 +931,7 @@ Content-Type: application/json
 |---|---|---|---|
 | `source` | string | **yes** | Exactly one source: `ths`, `zzshare`, `eastmoney`, `zhitu`. Validated by a `Literal` — an unknown value is a **422** (FastAPI's own shape, not the server's `{"error","message"}` envelope). |
 | `board_codes` | string[] | no | Board codes to look up. Empty/omitted = no filter on this axis. `max_length=100`. |
-| `stock_codes` | string[] | no | Stock codes to look up. Empty/omitted = no filter on this axis. `max_length=100`. |
+| `stock_codes` | string[] | no | Stock codes to look up. Accepts [stock code aliases](#stock-code-aliases). Empty/omitted = no filter on this axis. `max_length=100`. |
 
 When **both** lists are empty the endpoint returns the *entire* membership
 table for that source. There is no row cap and no pagination — a full
@@ -2134,7 +2145,7 @@ Content-Type: application/json
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `codes` | string[] | yes | 2-10 stock codes (bare 6-digit A-share). |
+| `codes` | string[] | yes | 2-10 A-share codes. Accepts [stock code aliases](#stock-code-aliases). |
 
 **Response (200):**
 
@@ -2664,7 +2675,7 @@ Content-Type: application/json
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `codes` | string[] | yes | 1-5 stock codes (bare 6-digit A-share). The 5-code cap matches the stock-picking funnel. |
+| `codes` | string[] | yes | 1-5 A-share codes. Accepts [stock code aliases](#stock-code-aliases). The 5-code cap matches the stock-picking funnel. |
 | `frequency` | string | no (default `d`) | One of `d/w/m/1m/5m/15m/30m/60m`. Single-valued per call — long + short frames = two calls. |
 | `days` | int | no (per-frequency default) | Calendar days. Per-frequency min/max enforced server-side (same table as the indices variant above); out-of-range → 422. |
 
@@ -2731,7 +2742,7 @@ Content-Type: application/json
 | Field | Type | Description |
 |---|---|---|
 | `frequency` / `days` | string / int | The request's single frequency + resolved days, echoed at top level. |
-| `results[].code` | string | Stock code (echoes the request). |
+| `results[].code` | string | Canonical six-digit A-share code. |
 | `results[].name` | string | Stock name (from the quote when available). |
 | `results[].ok` | bool | `false` only when **all** aspects raised (entry-level failure); partial aspect failures keep `ok=true` and surface in `errors[]`. |
 | `results[].quote` | object \| null | Extended `MinimalQuote` (post-2026-08-28, see [MinimalQuote field inventory](#minimalquote-field-inventory)): full OHLV + 量价 + valuation (PE/PB/mcap_yi/float_mcap_yi) + 涨跌停价. This is **not** the full `StockQuote` (`/stocks/{code}/quote` returns more — extra `pe_static`, `pb`, plus a `code/name/source` envelope); `MinimalQuote` is the trimmed 23-field form used by batch-profile. |

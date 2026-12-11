@@ -41,7 +41,7 @@ def _normalize_exchange(value: str | None) -> str | None:
 
 
 def init_schema() -> None:
-    """Initialize the database schema.
+    """Initialize the database schema and normalize legacy A-share codes.
 
     Idempotent — DDL is skipped for DB paths we've already initialized
     in this process. Tests that swap the DB path via ``db.get_db_path``
@@ -55,7 +55,6 @@ def init_schema() -> None:
     path = str(db.get_db_path())
     if path in _schema_initialized_paths:
         return
-    _schema_initialized_paths.add(path)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
@@ -73,7 +72,21 @@ def init_schema() -> None:
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_market ON stock_list(market)
     """)
-    conn.commit()
+
+    # Older Zhitu refreshes stored exchange suffixes in the A-share code.
+    # Keep an existing canonical row if both forms are present.
+    legacy_a_share = """
+        market = 'csi'
+        AND code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9].??'
+        AND upper(substr(code, 8)) IN ('SH', 'SZ', 'SS', 'BJ')
+    """
+    with conn:
+        cursor.execute(
+            f"UPDATE OR IGNORE stock_list SET code = substr(code, 1, 6) WHERE {legacy_a_share}"
+        )
+        cursor.execute(f"DELETE FROM stock_list WHERE {legacy_a_share}")
+
+    _schema_initialized_paths.add(path)
     logger.info(f"[StockCache] Database initialized at {get_db_path()}")
 
 

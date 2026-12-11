@@ -253,8 +253,8 @@ class TestGetAllStocks:
         mock_response = MagicMock()
         mock_response.json.return_value = [
             {"dm": "688411", "mc": "N海博", "jys": "sh"},
-            {"dm": "000001", "mc": "平安银行", "jys": "sz"},
-            {"dm": "300750", "mc": "宁德时代", "jys": "sz"},
+            {"dm": "000001.SZ", "mc": "平安银行", "jys": "sz"},
+            {"dm": "300750.sz", "mc": "宁德时代", "jys": "sz"},
         ]
         mock_response.raise_for_status = lambda: None
         mock_get.return_value = mock_response

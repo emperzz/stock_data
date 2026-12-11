@@ -11,7 +11,7 @@ are a mix:
 Both share ``/api/v1`` as the top-level prefix.
 """
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from ..cache import (
     NEWS_CONTENT_CACHE,
@@ -35,7 +35,7 @@ from ..schemas import (
     StockNewsResponse,
 )
 from .errors import map_errors
-from .helpers import get_manager
+from .helpers import StockCodePath, get_manager
 
 news_router = APIRouter()
 
@@ -184,7 +184,7 @@ def get_news_content(
     hit_label="news_stock",
 )
 def get_stock_news(
-    stock_code: str = Path(max_length=20, description="股票代码 (e.g. 600519)"),
+    stock_code: StockCodePath,
     limit: int = Query(default=20, ge=1, le=100, description="条数 1-100"),
 ) -> StockNewsResponse:
     """Get the per-stock news feed using provider failover.

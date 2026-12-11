@@ -21,9 +21,11 @@ import logging
 import math
 import sqlite3
 from datetime import date
+from typing import Annotated
 
 import pandas as pd
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Path, Request
+from pydantic import AfterValidator
 
 from ...data_provider import DataFetcherManager
 from ...data_provider.constants import A_SHARE_SESSION_MINUTES
@@ -35,10 +37,22 @@ from ...data_provider.indicators.types import IndicatorKey
 from ...data_provider.persistence import stock_list
 from ...data_provider.persistence.trade_calendar import get_trade_date_before, is_trade_date
 from ...data_provider.utils.market_time import shanghai_today
-from ...data_provider.utils.normalize import index_market_tag, is_index_code, market_tag
+from ...data_provider.utils.normalize import (
+    index_market_tag,
+    is_index_code,
+    market_tag,
+    normalize_stock_code,
+)
 from ..schemas import IndexQuote, KLineData
 
 logger = logging.getLogger(__name__)
+
+# Validate the supplied length before normalizing for the handler and its cache.
+StockCodePath = Annotated[
+    str,
+    Path(max_length=20, description="Stock code (e.g. 000001)"),
+    AfterValidator(normalize_stock_code),
+]
 
 # ---------- period-frequency map ----------
 

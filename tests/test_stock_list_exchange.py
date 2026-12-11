@@ -1,10 +1,44 @@
-"""Tests for stock_list exchange normalization."""
+"""Tests for stock-list code and exchange normalization."""
 
 from stock_data.data_provider.persistence.stock_list import (
     _normalize_exchange,
     get_cached_stocks,
     update_cached_stocks,
 )
+
+
+def test_init_schema_migrates_legacy_a_share_codes(tmp_db, monkeypatch):
+    from stock_data.data_provider.persistence import db, stock_list
+
+    conn = db.get_connection()
+    updated_at = "2026-12-04 14:52:45"
+    with conn:
+        conn.executemany(
+            "INSERT INTO stock_list (market, code, name, exchange, updated_at) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("csi", "000001.SZ", "平安银行", "SZ", updated_at),
+                ("csi", "600519.sh", "旧记录", "SH", updated_at),
+                ("csi", "600519", "贵州茅台", "SH", updated_at),
+                ("csi", "920001.BJ", "北交所股票", "BJ", updated_at),
+                ("us", "BRK.B", "Berkshire Hathaway", None, updated_at),
+                ("hk", "HK00700", "腾讯控股", "HK", updated_at),
+            ],
+        )
+
+    monkeypatch.setattr(stock_list, "_schema_initialized_paths", set())
+    stock_list.init_schema()
+
+    rows = conn.execute(
+        "SELECT code, name, exchange, updated_at FROM stock_list WHERE market = 'csi' ORDER BY code"
+    )
+    assert [tuple(row) for row in rows] == [
+        ("000001", "平安银行", "SZ", updated_at),
+        ("600519", "贵州茅台", "SH", updated_at),
+        ("920001", "北交所股票", "BJ", updated_at),
+    ]
+    assert stock_list.get_stock_name("000001") == "平安银行"
+    assert get_cached_stocks("us")[0]["code"] == "BRK.B"
+    assert get_cached_stocks("hk")[0]["code"] == "HK00700"
 
 
 class TestNormalizeExchange:

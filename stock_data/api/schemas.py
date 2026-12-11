@@ -3,9 +3,20 @@ Pydantic schemas for API request/response models.
 """
 
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, model_serializer, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    model_serializer,
+    model_validator,
+)
+
+from ..data_provider.utils.normalize import normalize_stock_code
+
+_StockCodeInput = Annotated[str, AfterValidator(normalize_stock_code)]
 
 
 class _UpstreamSanitizedModel(BaseModel):
@@ -1742,7 +1753,7 @@ class StocksBoardOverlapPair(BaseModel):
 class StocksBoardOverlapRequest(BaseModel):
     """POST body for /agent/stocks/board-overlap."""
 
-    codes: list[str] = Field(
+    codes: list[_StockCodeInput] = Field(
         ...,
         min_length=2,
         max_length=10,
@@ -2101,7 +2112,7 @@ class StockBatchProfileEntry(BaseModel):
 class StockBatchProfileRequest(BaseModel):
     """POST body for /agent/stocks/batch-profile."""
 
-    codes: list[str] = Field(
+    codes: list[_StockCodeInput] = Field(
         ...,
         min_length=1,
         max_length=5,
@@ -2546,7 +2557,7 @@ class BoardRelationshipsRequest(BaseModel):
         max_length=100,
         description="板块 code 列表; 空 = 该轴不过滤; max_length=100",
     )
-    stock_codes: list[str] = Field(
+    stock_codes: list[_StockCodeInput] = Field(
         default_factory=list,
         max_length=100,
         description="股票 列表; 空 = 该轴不过滤; max_length=100",

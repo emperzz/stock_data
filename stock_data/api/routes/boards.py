@@ -71,7 +71,7 @@ from ..schemas import (
 )
 from ._router import router
 from .errors import map_errors
-from .helpers import get_manager
+from .helpers import StockCodePath, get_manager
 
 logger = logging.getLogger(__name__)
 
@@ -926,7 +926,7 @@ def get_board_quote(
 )
 @map_errors
 def get_stock_boards(
-    stock_code: str = Path(max_length=20, description="Stock code (e.g. 000001)"),
+    stock_code: StockCodePath,
     source: str | None = Query(
         None,
         description=(

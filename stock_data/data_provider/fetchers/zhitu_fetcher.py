@@ -375,9 +375,8 @@ class ZhituFetcher(BaseFetcher):
 
         Zhitu only supports A-share (``csi``); HK/US return ``[]`` so the
         manager's failover keeps trying other fetchers. Each item is
-        ``{"code": <dm>, "name": <mc>, "exchange": <jys>}`` — the
-        ``exchange`` value is passed through raw (``"sh"``/``"sz"``);
-        persistence normalizes via ``_normalize_exchange``.
+        ``{"code": <normalized dm>, "name": <mc>, "exchange": <jys>}``.
+        Persistence normalizes the exchange (e.g. ``"sz"`` to ``"SZ"``).
 
         Returns:
             List of stock dicts, or ``[]`` on token absence / HTTP
@@ -403,7 +402,7 @@ class ZhituFetcher(BaseFetcher):
         for row in data:
             if not isinstance(row, dict):
                 continue
-            code = str(row.get("dm", "")).strip()
+            code = normalize_stock_code(str(row.get("dm", "")))
             if not code:
                 continue
             result.append(

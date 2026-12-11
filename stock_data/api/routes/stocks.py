@@ -95,6 +95,7 @@ from ..schemas import (
 from ._router import router
 from .errors import map_errors
 from .helpers import (
+    StockCodePath,
     _forbid_quote_params,
     _load_kline,
     _parse_indicators_param,
@@ -466,7 +467,7 @@ def get_kline(
     hit_label="dragontiger",
 )
 def get_dragon_tiger(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     trade_date: str = Query(default="", description="Trade date (YYYY-MM-DD)"),
 ) -> DragonTigerResponse:
     manager = get_manager()
@@ -528,7 +529,7 @@ def get_dragon_tiger(
     hit_label="margin",
 )
 def get_margin(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     page_size: int = Query(default=30, ge=1, le=100),
 ) -> MarginTradingResponse:
     manager = get_manager()
@@ -563,7 +564,7 @@ def get_margin(
     hit_label="block_trade",
 )
 def get_block_trade(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> BlockTradeResponse:
     manager = get_manager()
@@ -603,7 +604,7 @@ def get_block_trade(
     hit_label="holder_num",
 )
 def get_holder_num(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     page_size: int = Query(default=10, ge=1, le=50),
 ) -> HolderNumResponse:
     manager = get_manager()
@@ -638,7 +639,7 @@ def get_holder_num(
     hit_label="dividend",
 )
 def get_dividend(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> DividendResponse:
     manager = get_manager()
@@ -969,7 +970,7 @@ def get_business_composition(
     key_builder=lambda stock_code: make_fund_flow_cache_key(stock_code),
     hit_label="fund_flow",
 )
-def get_fund_flow(stock_code: str = Path(max_length=20)) -> FundFlowResponse:
+def get_fund_flow(stock_code: StockCodePath) -> FundFlowResponse:
     """Get minute-level capital flow for a stock."""
     manager = get_manager()
     data, source = manager.get_fund_flow_minute(stock_code)
@@ -1004,7 +1005,7 @@ def get_fund_flow(stock_code: str = Path(max_length=20)) -> FundFlowResponse:
     key_builder=lambda stock_code: make_fund_flow_daily_cache_key(stock_code),
     hit_label="fund_flow_daily",
 )
-def get_fund_flow_daily(stock_code: str = Path(max_length=20)) -> FundFlowResponse:
+def get_fund_flow_daily(stock_code: StockCodePath) -> FundFlowResponse:
     """Get 120-day capital flow history for a stock."""
     manager = get_manager()
     data, source = manager.get_fund_flow_120d(stock_code)
@@ -1044,7 +1045,7 @@ def get_fund_flow_daily(stock_code: str = Path(max_length=20)) -> FundFlowRespon
     hit_label="reports",
 )
 def get_reports(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     max_pages: int = Query(default=3, ge=1, le=10, description="Max pages"),
 ) -> ReportResponse:
     """Get research reports for a stock."""
@@ -1107,7 +1108,7 @@ def get_report_pdf(
     hit_label="announcements",
 )
 def get_announcements(
-    stock_code: str = Path(max_length=20),
+    stock_code: StockCodePath,
     page_size: int = Query(default=30, ge=1, le=100, description="Page size"),
 ) -> AnnouncementResponse:
     """Get corporate announcements for a stock."""
