@@ -830,11 +830,7 @@ def _fin_query_date(value: str | None, param: str) -> str | None:
     hit_label="financial_snapshot",
 )
 def get_financials(stock_code: str = Path(max_length=20)) -> FinancialSnapshotResponse:
-    """最新报告期单季盈利 + 最新交易日估值。
-
-    Failover Zzshare(P2)→Zhitu(P5)；备源整块估值与 ``roe_pct`` 为 null。
-    北交所代码 = 上游零覆盖 → 200 + 全 null + ``source=""``（无数据≠故障）。
-    """
+    """最新报告期单季盈利与最新交易日估值。北交所由 THS 兜底。"""
     manager = get_manager()
     _require_csi_stock_code(stock_code, manager)
     data, source = manager.get_financial_snapshot(stock_code)
@@ -875,8 +871,8 @@ def get_financials_history(
 ) -> FinancialHistoryResponse:
     """按报告期升序的单季财务序列；缺省最近 12 个报告期。
 
-    ``basis`` 恒 ``single_quarter``（主备两源同一口径，spec §2.2）；备源仅
-    ``roe_pct`` 缺席。日期参数在本 handler 内校验（fetcher 抛错会变 503）。
+    ``basis`` 恒 ``single_quarter``。
+    日期参数在本 handler 内校验（fetcher 抛错会变 503）。
     """
     manager = get_manager()
     _require_csi_stock_code(stock_code, manager)

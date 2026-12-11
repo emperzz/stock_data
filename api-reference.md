@@ -1357,11 +1357,25 @@ GET /api/v1/stocks/{code}/financials/history?start_date=2024-01-01&end_date=2026
 ```
 
 契约要点：`basis` 恒 `"single_quarter"`（单季值，非报告期累计）；records 按
-`report_date` **升序**；`pub_date` 可用于回测防未来函数；`source=""` + `records: []`
+`report_date` **升序**；`pub_date` 为可确认的财报披露日；`source=""` + `records: []`
 = 无覆盖。单位/null 语义同「财务快照」（含按 `source` 的字段覆盖差异——`ThsFetcher`
 的 `pub_date` 为 `null`，`ZhituFetcher` 的 `roe_pct` 为 `null`）。仅 A 股。
 
-北交所同「财务快照」：由 `ThsFetcher` 兜底，不再返回空数组。
+沪深北统一按数据源能力和配置的优先级回退。默认顺序为 `ZzshareFetcher`（P2）→
+`ZhituFetcher`（P5）→ `FuyaoFetcher`（P7）→ `ThsFetcher`（P7），同优先级按注册顺序尝试。
+fuyao 的顺序由 `FUYAO_PRIORITY` 配置，缺 token 或禁用时跳过。旧北交所代码如果通过本地
+股票列表校验而未被 fuyao 收录，按无覆盖继续回退。
+
+- fuyao 的季度利润表包含一季报、中报、三季报和年报。报告期来自 `period_end_ms`，
+  披露日期来自在上海时区换算的 `report_date_ms`。报告期筛选包含首尾日期，可仅传一端。
+- 营收、净利润、归母净利润及营业利润取合并报表的单季金额。Q1 保留本期金额，Q2–Q4
+  只在同财年相邻报告期的累计值及其披露时点可确认时差分。同比、环比使用可在当期
+  披露时获得的单季金额。毛利率、净利率从单季金额计算。基本 EPS 仅返回可确认的 Q1 值，
+  Q2–Q4 EPS、ROE 和扣非归母净利润为 `null`。
+- 上游可能用后来财报中的比较数覆盖原报表。披露日落在该报告期的常规披露窗口内才会保留，
+  其余记为 `null`。上游缺少报表版本标记，常规窗口内的修订可能无法辨别。缺少前期、
+  数据有冲突或任一相邻期间的披露日不可用时，相关单季差分为 `null`。每份响应由单一数据源
+  提供；请求区间内没有可用单季金额时会尝试后续数据源。
 
 ---
 

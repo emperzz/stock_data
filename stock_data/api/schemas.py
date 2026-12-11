@@ -1239,8 +1239,7 @@ class DividendResponse(BaseModel):
 # 财务三端点 (spec docs/superpowers/specs/2026-10-08-stock-financial-data-design.md)
 # 单位契约: *_yi=亿元, *_pct=百分数(89.48 即 89.48%), *_wan_shares=万股,
 # EPS/每股=元, PE/PB/PS/PCF=倍数。null = 该源不提供或上游缺失, 永不 0 填充。
-# 北交所(BJ)股票: financials / financials/history 全字段 null/空 (上游零覆盖);
-# business-composition 覆盖 BJ。
+# financials / financials/history / business-composition 均覆盖北交所股票。
 # ---------------------------------------------------------------------------
 
 
@@ -1314,7 +1313,7 @@ class FinancialHistoryResponse(BaseModel):
 
     code: str = Field(description="股票代码")
     name: str = Field(default="", description="股票名称")
-    basis: str = Field(default="single_quarter", description="口径承诺: 两源均单季值")
+    basis: str = Field(default="single_quarter", description="单季口径")
     total: int = Field(default=0, description="记录条数")
     records: list[FinancialHistoryRecord] = Field(default_factory=list)
     source: str = Field(default="", description="数据来源 fetcher 名; '' = 空链")

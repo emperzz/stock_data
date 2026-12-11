@@ -1,10 +1,13 @@
-"""fuyao REST adapter for news, announcements, board prices and board relationships.
+"""fuyao REST adapter for news, board data and A-share financial history.
 
 Index catalog accepts one tag per call. Constituents use a public .TI code.
 Reverse relationships use at most 100 exchange-suffixed stocks per request
 and return a separate group for every requested stock, including empty groups.
 Flash news combines six public columns, paging each with its last item's seq.
 A-share announcements use the full exchange-suffixed code and opaque next_ctime.
+The quarterly income endpoint includes annual statements. Amounts are fiscal
+year-to-date, and historical rows can carry the date of a later filing that
+supplied comparative figures. Only confirmed adjacent periods can be differenced.
 """
 
 import math
@@ -15,6 +18,7 @@ from datetime import date, datetime, time, timedelta
 import requests
 
 from ..base import BaseFetcher, DataCapability, DataFetchError
+from ..core.types import safe_float
 from ..persistence import board, trade_calendar
 from ..utils.market_time import SHANGHAI_TZ, shanghai_today
 from ..utils.normalize import code_to_exchange, normalize_stock_code
@@ -24,6 +28,7 @@ _STOCK_NEWS_URL = "https://fuyao.aicubes.cn/api/news/stock/timeline-list"
 _FLASH_URL = "https://fuyao.aicubes.cn/api/news/flash/list"
 _NOTICE_URL = "https://fuyao.aicubes.cn/api/news/notice/list"
 _INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
+_INCOME_URL = "https://fuyao.aicubes.cn/api/a-share/financials/income-statements"
 _FLASH_TAGS = (
     21103,
     21105,
@@ -35,6 +40,15 @@ _FLASH_TAGS = (
 _BOARD_TAGS = {"cn_concept", "industry", "region", "tszs"}
 _REVERSE_BATCH_SIZE = 100
 _MAX_NEWS_PAGES = 100
+_QUARTER_ENDS = {(3, 31): 1, (6, 30): 2, (9, 30): 3, (12, 31): 4}
+_DISCLOSURE_MONTHS = {1: (4,), 2: (7, 8), 3: (10,), 4: (1, 2, 3, 4)}
+_FINANCIAL_AMOUNTS = {
+    "total_revenue_yi": "operating_income",
+    "net_profit_yi": "net_profit",
+    "net_profit_attr_yi": "parent_holder_net_profit",
+    "operating_profit_yi": "operating_profit",
+}
+_A_SHARE_HISTORY_START = date(1990, 1, 1)
 
 
 def _local_date(timestamp_ms: int) -> date:
@@ -44,6 +58,111 @@ def _local_date(timestamp_ms: int) -> date:
         return datetime.fromtimestamp(timestamp_ms // 1000, SHANGHAI_TZ).date()
     except (OverflowError, OSError, ValueError):
         raise DataFetchError("fuyao returned an invalid market timestamp") from None
+
+
+def _shanghai_midnight_ms(day: date) -> int:
+    return int(datetime.combine(day, time.min, SHANGHAI_TZ).timestamp()) * 1000
+
+
+def _income_quarters(items: list, thscode: str, today: date) -> dict[int, dict]:
+    cumulative = {}
+    conflicts = set()
+    for row in items:
+        if (
+            not isinstance(row, dict)
+            or row.get("thscode") != thscode
+            or row.get("ticker") != thscode.split(".")[0]
+            or row.get("currency") != "CNY"
+            or row.get("period") != "quarterly"
+        ):
+            raise DataFetchError("fuyao returned an invalid income statement")
+        end = _local_date(row.get("period_end_ms"))
+        quarter = _QUARTER_ENDS.get((end.month, end.day))
+        if quarter is None or end > today:
+            continue  # Some historical rows use non-quarter-end cutoff dates.
+        if row.get("fiscal_year") != end.year or row.get("fiscal_period") != f"Q{quarter}":
+            raise DataFetchError("fuyao returned inconsistent income statement periods")
+
+        try:
+            pub = _local_date(row.get("report_date_ms"))
+        except DataFetchError:
+            pub = None
+        # The upstream date can belong to a later filing with comparative figures.
+        # Accept dates in the normal disclosure window of this period only.
+        if pub and (
+            not end < pub <= today
+            or pub.year != end.year + (quarter == 4)
+            or pub.month not in _DISCLOSURE_MONTHS[quarter]
+        ):
+            pub = None
+        values = {
+            field: safe_float(row.get(field))
+            for field in (*_FINANCIAL_AMOUNTS.values(), "operating_costs", "basic_eps")
+        }
+        key = end.year * 4 + quarter
+        record = (end, pub, values)
+        if cumulative.setdefault(key, record) != record:
+            conflicts.add(key)
+
+    quarters = {}
+    for key, (end, pub, values) in sorted(cumulative.items()):
+        if key in conflicts:
+            pub, values = None, {}
+        q1 = end.month == 3
+        _, prev_pub, prev_values = cumulative.get(key - 1, (None, None, {}))
+        if q1:
+            single = values
+        else:
+            single = {}
+            if key - 1 not in conflicts and prev_pub and pub and prev_pub < pub:
+                for field, value in values.items():
+                    previous = prev_values.get(field)
+                    if field != "basic_eps" and value is not None and previous is not None:
+                        single[field] = value - previous
+        amounts = {}
+        for output, field in _FINANCIAL_AMOUNTS.items():
+            value = single.get(field)
+            amounts[output] = None if value is None else value / 1e8
+        revenue = single.get("operating_income")
+        cost = single.get("operating_costs")
+        profit = single.get("net_profit")
+        quarters[key] = {
+            "report_date": end.isoformat(),
+            "pub_date": pub.isoformat() if pub else None,
+            **amounts,
+            "eps": values.get("basic_eps") if q1 and pub else None,
+            "gross_margin_pct": (
+                (revenue - cost) / revenue * 100
+                if revenue and revenue > 0 and cost is not None
+                else None
+            ),
+            "net_margin_pct": (
+                profit / revenue * 100 if revenue and revenue > 0 and profit is not None else None
+            ),
+        }
+    return quarters
+
+
+def _add_income_growth(quarters: dict[int, dict]) -> None:
+    for key, current in quarters.items():
+        for comparison, offset in (("qoq", 1), ("yoy", 4)):
+            base = quarters.get(key - offset, {})
+            known_at = current["pub_date"]
+            base_date = base.get("pub_date")
+            for name, field in (
+                ("revenue", "total_revenue_yi"),
+                ("net_profit", "net_profit_attr_yi"),
+            ):
+                value, previous = current[field], base.get(field)
+                current[f"{name}_{comparison}_pct"] = (
+                    (value - previous) / abs(previous) * 100
+                    if known_at
+                    and base_date
+                    and base_date <= known_at
+                    and previous
+                    and value is not None
+                    else None
+                )
 
 
 def _number(item: dict, field: str) -> int | float:
@@ -126,7 +245,7 @@ def _named_board_rows(items: list, tag: str | None) -> list[dict]:
 
 
 class FuyaoFetcher(BaseFetcher):
-    """Token-backed provider for news, announcements and THS board data."""
+    """Token-backed provider for news, A-share financial history and THS board data."""
 
     name = "FuyaoFetcher"
     priority = int(os.getenv("FUYAO_PRIORITY", "7"))
@@ -140,6 +259,7 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.FUYAO_BOARD_CATALOG
         | DataCapability.FUYAO_BOARD_CONSTITUENTS
         | DataCapability.FUYAO_STOCK_MEMBERSHIPS
+        | DataCapability.STOCK_FINANCIAL_SERIES
     )
 
     def __init__(self) -> None:
@@ -154,7 +274,9 @@ class FuyaoFetcher(BaseFetcher):
     def _normalize_data(self, df, stock_code):
         raise DataFetchError("FuyaoFetcher does not support historical K-line data")
 
-    def _request(self, url: str, params: dict, label: str):
+    def _request(
+        self, url: str, params: dict, label: str, *, empty_on_unknown_thscode: bool = False
+    ):
         if not self.is_available():
             raise DataFetchError("FUYAO_TOKEN is not set")
         try:
@@ -180,10 +302,77 @@ class FuyaoFetcher(BaseFetcher):
         code = payload.get("code") if isinstance(payload, dict) else None
         if type(code) is not int:
             raise DataFetchError(f"fuyao {label} returned an invalid response code")
+        if (
+            empty_on_unknown_thscode
+            and code == 1002
+            and payload.get("message") == "Unknown thscode"
+        ):
+            return {"item": []}
         if code != 0:
             raise DataFetchError(f"fuyao {label} business code {code}")
 
         return payload.get("data")
+
+    def get_financial_history(
+        self, code: str, start_date: str | None = None, end_date: str | None = None
+    ) -> list[dict]:
+        """Read a single-quarter income history with inclusive report-period bounds."""
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+        thscode = _stock_thscode(code)
+        today = date.fromisoformat(shanghai_today())
+        start = (
+            max(date.fromisoformat(start_date), _A_SHARE_HISTORY_START)
+            if start_date
+            else _A_SHARE_HISTORY_START
+        )
+        end = min(date.fromisoformat(end_date), today) if end_date else today
+        if end < start:
+            return []
+
+        def income_items(window: dict) -> list:
+            data = self._request(
+                _INCOME_URL,
+                {"thscode": thscode, "period": "quarterly", **window},
+                "financial income",
+                empty_on_unknown_thscode=True,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                raise DataFetchError("fuyao returned invalid financial income data")
+            return data["item"]
+
+        has_window = start_date is not None or end_date is not None
+        if has_window:
+            items = []
+            # A YoY base can itself need the previous cumulative report.
+            cursor = max(_A_SHARE_HISTORY_START, start - timedelta(days=5 * 92))
+            while cursor <= end:
+                # The upstream accepts both inclusive bounds, at most 10 years apart.
+                last = min(end, cursor + timedelta(days=3650))
+                items.extend(
+                    income_items(
+                        {
+                            "start": _shanghai_midnight_ms(cursor),
+                            "end": _shanghai_midnight_ms(last),
+                        }
+                    )
+                )
+                cursor = last + timedelta(days=1)
+        else:
+            items = income_items({"limit": 20})
+
+        quarters = _income_quarters(items, thscode, today)
+        _add_income_growth(quarters)
+        records = [
+            row
+            for row in quarters.values()
+            if start.isoformat() <= row["report_date"] <= end.isoformat()
+        ]
+        if not has_window:
+            records = records[-12:]
+        if not any(row[field] is not None for row in records for field in _FINANCIAL_AMOUNTS):
+            return []  # Let the legacy source try when no single-quarter amounts are usable.
+        return records
 
     def _index_data(self, path: str, params: dict, label: str) -> dict:
         data = self._request(f"{_INDEX_URL}/{path}", params, f"board {label}")

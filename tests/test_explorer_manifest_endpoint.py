@@ -161,6 +161,15 @@ class TestManifestFetchersField:
                 assert "fetchers" in ep, f"endpoint {ep['path']} missing fetchers field"
                 assert isinstance(ep["fetchers"], list)
 
+    def test_fuyao_financial_capability_is_history_only(self):
+        manifest = self._manifest()
+        history = self._endpoint(manifest, "GET", "/stocks/{stock_code}/financials/history")
+        snapshot = self._endpoint(manifest, "GET", "/stocks/{stock_code}/financials")
+        assert [
+            entry["method"] for entry in history["fetchers"] if entry["name"] == "FuyaoFetcher"
+        ] == ["get_financial_history"]
+        assert all(entry["name"] != "FuyaoFetcher" for entry in snapshot["fetchers"])
+
     def test_disabled_fuyao_board_probe_does_not_contact_provider(self, client, monkeypatch):
         from stock_data.data_provider import FuyaoFetcher
         from stock_data.data_provider.manager import DataFetcherManager

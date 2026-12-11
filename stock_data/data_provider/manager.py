@@ -1539,11 +1539,7 @@ class DataFetcherManager:
     def get_financial_history(
         self, code: str, start_date: str | None = None, end_date: str | None = None
     ) -> tuple[list[dict], str]:
-        """单季财务序列 failover: Zzshare (P2) → Zhitu (P5, 差分推导).
-
-        Same single-quarter contract on both legs (spec §2.2); ``roe_pct``
-        is the only field the backup leg cannot honestly derive (null).
-        """
+        """Route single-quarter history through the standard CSI failover."""
         return self._route_cap(
             DataCapability.STOCK_FINANCIAL_SERIES,
             "get_financial_history",
