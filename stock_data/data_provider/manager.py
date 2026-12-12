@@ -4,6 +4,7 @@ Manager for multiple stock data fetchers with priority-based failover.
 
 import logging
 from collections.abc import Callable, Collection
+from datetime import datetime
 from threading import RLock
 from typing import Any, TypeVar
 
@@ -17,6 +18,7 @@ from .core.types import (
     CircuitBreaker,
     UnifiedRealtimeQuote,
 )
+from .utils.market_time import SHANGHAI_TZ
 from .utils.normalize import index_market_tag, market_tag, normalize_stock_code, source_slug
 
 logger = logging.getLogger(__name__)
@@ -319,6 +321,7 @@ class DataFetcherManager:
         empty_is_failure: bool = False,
         empty_ok: bool = False,
         accept_empty_list_from: str | None = None,
+        preserve_empty_source: bool = False,
     ) -> T:
         """Run `call(fetcher)` over every fetcher with the given capability, in priority order.
 
@@ -362,6 +365,8 @@ class DataFetcherManager:
             accept_empty_list_from: fetcher name whose empty list is a
                 successful measurement. That fetcher must distinguish a
                 confirmed empty response from missing or invalid data.
+            preserve_empty_source: retain the serving fetcher name when
+                the chain ends with a confirmed empty collection.
 
         Returns:
             The first non-None/non-empty result (or ``(result, source_name)``
@@ -379,6 +384,7 @@ class DataFetcherManager:
         # empty answer instead of a misleading "All fetchers failed" error
         # with an empty errors list. Review 2026-07-06 finding #6.
         last_empty_result: Any = None
+        last_empty_source = ""
         for fetcher in fetchers:
             # Circuit breaker: skip fetchers in OPEN state
             if circuit_breaker is not None and not circuit_breaker.is_available(fetcher.name):
@@ -411,6 +417,7 @@ class DataFetcherManager:
             # cause rather than swallowing it.
             if result is not None:
                 last_empty_result = result
+                last_empty_source = fetcher.name if preserve_empty_source else ""
             if empty_is_failure:
                 if result is None:
                     errors.append(f"[{fetcher.name}] returned None")
@@ -440,13 +447,13 @@ class DataFetcherManager:
                 f"[Manager] {op_label}: empty chain (all fetchers returned None, "
                 f"no errors) — empty_ok route returns {last_empty_result!r}"
             )
-            return (last_empty_result, "") if return_source else last_empty_result  # type: ignore[return-value]
+            return (last_empty_result, last_empty_source) if return_source else last_empty_result  # type: ignore[return-value]
         if not errors and last_empty_result is not None:
             logger.info(
                 f"[Manager] {op_label}: all {len(fetchers)} candidates returned "
                 f"empty results (no fetcher raised)"
             )
-            return (last_empty_result, "") if return_source else last_empty_result  # type: ignore[return-value]
+            return (last_empty_result, last_empty_source) if return_source else last_empty_result  # type: ignore[return-value]
         prefix = error_prefix or f"All fetchers failed for {op_label}:"
         if not errors and circuit_breaker is not None:
             raise DataFetchError(
@@ -525,6 +532,8 @@ class DataFetcherManager:
                 mis-routes ambiguous codes like ``000001`` that are both a
                 stock and a CSI index). ``None`` (default) preserves the
                 pre-existing auto-detection for direct callers / tests.
+                ``"etf"`` requires a catalog-resolved exchange-qualified symbol
+                and routes daily forward-adjusted bars through ETF_KLINE.
 
         Returns:
             Tuple of (DataFrame, source_name)
@@ -533,6 +542,18 @@ class DataFetcherManager:
             DataFetchError: When no fetcher's supports_kline accepts the request
                 (e.g. 1m + qfq), or when every supporting fetcher fails.
         """
+        if asset == "etf":
+            if frequency != "d" or adjust != "qfq":
+                raise DataFetchError("ETF K-line supports daily forward-adjusted prices")
+            return self._route_cap(
+                DataCapability.ETF_KLINE,
+                "get_etf_kline",
+                stock_code,
+                start_date,
+                end_date,
+                preserve_empty_source=True,
+            )
+
         stock_code = normalize_stock_code(stock_code)
         if asset is None:
             index_tag = index_market_tag(stock_code)
@@ -568,6 +589,63 @@ class DataFetcherManager:
             circuit_breaker=KLINE_CIRCUIT_BREAKER,
             candidates=candidates,
         )
+
+    # ---------- ETF catalog and quotes ----------
+
+    def get_all_etfs(self, *, exclude_source: str | None = None) -> tuple[list[dict], str]:
+        candidates = [
+            fetcher
+            for fetcher in self._filter_by_capability("csi", DataCapability.ETF_LIST)
+            if source_slug(fetcher.name) != exclude_source
+        ]
+        if exclude_source is not None and not candidates:
+            return [], ""
+        return self._with_failover(
+            DataCapability.ETF_LIST,
+            "csi",
+            "ETF catalog",
+            lambda f: f.get_all_etfs(),
+            candidates=candidates,
+            return_source=True,
+            empty_is_failure=exclude_source is None,
+            preserve_empty_source=True,
+        )
+
+    def get_etf_quote(self, symbol: str) -> tuple[UnifiedRealtimeQuote | None, str]:
+        from .market_quotes import snapshot_readiness_floor
+
+        latest_prior: tuple[UnifiedRealtimeQuote, str] | None = None
+
+        def fetch_quote(fetcher: BaseFetcher) -> UnifiedRealtimeQuote | None:
+            nonlocal latest_prior
+            quote = fetcher.get_etf_quote(symbol)
+            if quote is None:
+                return None
+            now = datetime.now(SHANGHAI_TZ)
+            if quote.as_of is None or quote.as_of > now:
+                raise DataFetchError("ETF quote has an invalid snapshot time")
+            if quote.as_of >= snapshot_readiness_floor(now):
+                return quote
+            if latest_prior is None or quote.as_of > latest_prior[0].as_of:
+                latest_prior = (quote, fetcher.name)
+            return None
+
+        try:
+            quote, source = self._with_failover(
+                DataCapability.ETF_REALTIME_QUOTE,
+                "csi",
+                f"ETF quote {symbol}",
+                fetch_quote,
+                return_source=True,
+                empty_ok=True,
+            )
+        except DataFetchError:
+            if latest_prior is None:
+                raise
+            return latest_prior
+        if quote is None and latest_prior is not None:
+            return latest_prior
+        return quote, source
 
     # ---------- stock list ----------
 
@@ -1421,6 +1499,7 @@ class DataFetcherManager:
         empty_is_failure: bool = False,
         empty_ok: bool = False,
         exclude_fetchers: Collection[str] = (),
+        preserve_empty_source: bool = False,
     ) -> Any:
         """CSI-market capability routing boilerplate.
 
@@ -1454,6 +1533,7 @@ class DataFetcherManager:
             candidates=candidates,
             empty_is_failure=empty_is_failure,
             empty_ok=empty_ok,
+            preserve_empty_source=preserve_empty_source,
         )
 
     def get_dragon_tiger(self, code: str, trade_date: str = "") -> tuple[dict, str]:

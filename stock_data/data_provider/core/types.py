@@ -6,7 +6,8 @@ import logging
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from threading import RLock
 from typing import Any
@@ -102,6 +103,7 @@ class UnifiedRealtimeQuote:
 
     # Providers can exclude a prior-session or preopen quote from today's K-line.
     can_supply_today_bar: bool = True
+    as_of: datetime | None = field(default=None, repr=False, compare=False)
 
 
 class CircuitBreaker:

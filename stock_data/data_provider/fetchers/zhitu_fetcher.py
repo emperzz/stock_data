@@ -4,6 +4,10 @@ Zhitu fetcher for A-share realtime quote + index K-line (Priority 5).
 API: https://api.zhituapi.com/hs/real/ssjy/{stock_code}?token={token}
 Token configured via ZHITU_TOKEN environment variable.
 
+The ETF catalog is /fund/list/etf. ETF snapshots use /fund/real/ssjy/{code}
+with six digits, and the original snapshot volume (pv) is in shares.
+The fund K-line endpoints do not document the price adjustment basis.
+
 Financial backup chain (spec 2026-10-08): ``get_financial_snapshot`` /
 ``get_financial_history`` derive SINGLE-QUARTER records from
 ``/hs/fin/income/{code}`` — the only financial endpoint this fetcher uses.
@@ -33,7 +37,7 @@ trade answer and must never raise.
 import logging
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -44,7 +48,8 @@ from ..utils.code_converter import (
     to_zhitu_index_market_suffix,
     to_zhitu_market_suffix,
 )
-from ..utils.market_time import is_tick_time, shanghai_today
+from ..utils.etf_symbols import etf_catalog_entry, parse_etf_symbol
+from ..utils.market_time import SHANGHAI_TZ, is_tick_time, shanghai_today
 from ..utils.normalize import code_to_exchange
 
 logger = logging.getLogger(__name__)
@@ -86,6 +91,8 @@ class ZhituFetcher(BaseFetcher):
     supported_markets: set[str] = {"csi"}
     supported_data_types = (
         DataCapability.STOCK_REALTIME_QUOTE
+        | DataCapability.ETF_LIST
+        | DataCapability.ETF_REALTIME_QUOTE
         | DataCapability.STOCK_ZT_POOL
         | DataCapability.STOCK_INFO
         | DataCapability.STOCK_KLINE
@@ -215,6 +222,78 @@ class ZhituFetcher(BaseFetcher):
             pb_ratio=safe_float(row.get("sjl")),
             total_mv=safe_float(row.get("sz")),
             circ_mv=safe_float(row.get("lt")),
+        )
+
+    def get_all_etfs(self) -> list[dict]:
+        """Read the dedicated ETF directory from /fund/list/etf."""
+        data = self._fetch_json("/fund/list/etf", op_label="ETF catalog")
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise DataFetchError("Zhitu ETF catalog returned invalid data")
+        entries = {}
+        for row in data:
+            entry = etf_catalog_entry(row.get("dm"), row.get("mc"), row.get("jys"))
+            if code_to_exchange(entry["code"]) is not None:
+                continue
+            key = (entry["code"], entry["exchange"])
+            if entries.setdefault(key, entry) != entry:
+                raise DataFetchError("Zhitu ETF catalog returned conflicting names")
+        if data and not entries:
+            raise DataFetchError("Zhitu ETF catalog contained only stock codes")
+        return list(entries.values())
+
+    def get_etf_quote(self, symbol: str) -> UnifiedRealtimeQuote | None:
+        """Read the broker ETF snapshot using the six-digit code.
+
+        The snapshot carries raw shares in pv and whole lots in v. The
+        ETF feed can report tr=0 while there is recorded turnover. Treat that
+        combination as an unavailable turnover rate.
+        """
+        code, _ = parse_etf_symbol(symbol)
+        data = self._fetch_json(f"/fund/real/ssjy/{code}", op_label=f"ETF quote {code}")
+        if not isinstance(data, dict) or (data and "p" not in data):
+            raise DataFetchError(f"Zhitu ETF quote {code} returned invalid data")
+        if data.get("p") is None:
+            return None
+        price = safe_float(data["p"])
+        if isinstance(data["p"], bool) or price is None or price <= 0:
+            raise DataFetchError(f"Zhitu ETF quote {code} returned an invalid price")
+        stamp = data.get("t")
+        if not isinstance(stamp, str) or len(stamp.strip()) < 18:
+            raise DataFetchError(f"Zhitu ETF quote {code} returned an invalid timestamp")
+        stamp = stamp.strip()
+        if stamp[10].isdigit():
+            stamp = f"{stamp[:10]}T{stamp[10:]}"
+        if stamp.endswith("Z"):
+            stamp = f"{stamp[:-1]}+00:00"
+        try:
+            as_of = datetime.fromisoformat(stamp)
+        except ValueError as exc:
+            raise DataFetchError(f"Zhitu ETF quote {code} returned an invalid timestamp") from exc
+        if as_of.tzinfo is None:
+            as_of = as_of.replace(tzinfo=SHANGHAI_TZ)
+        volume = safe_int(data.get("pv"))
+        lots = safe_int(data.get("v"))
+        if volume is None and lots is not None:
+            volume = lots * 100
+        amount = safe_float(data.get("cje"))
+        turnover_rate = safe_float(data.get("tr"))
+        if turnover_rate == 0 and ((volume or 0) > 0 or (amount or 0) > 0):
+            turnover_rate = None
+        return UnifiedRealtimeQuote(
+            code=code,
+            source=RealtimeSource.ZHITU,
+            price=price,
+            change_pct=safe_float(data.get("pc")),
+            change_amount=safe_float(data.get("ud")),
+            volume=volume,
+            amount=amount,
+            open_price=safe_float(data.get("o")),
+            high=safe_float(data.get("h")),
+            low=safe_float(data.get("l")),
+            pre_close=safe_float(data.get("yc")),
+            amplitude=safe_float(data.get("zf")),
+            turnover_rate=turnover_rate,
+            as_of=as_of,
         )
 
     def get_intraday_data(
@@ -866,7 +945,9 @@ class ZhituFetcher(BaseFetcher):
             # json_get raises on timeout / HTTP error / parse error.
             # Log at warning level (same severity as the original hand-
             # rolled except block) and return None for failover semantics.
-            logger.warning(f"[ZhituFetcher] {op_label} HTTP error: {e}")
+            logger.warning(
+                "[ZhituFetcher] %s HTTP error: %s", op_label, str(e).replace(self._token, "***")
+            )
             return None
         if isinstance(data, dict) and "detail" in data:
             logger.warning(
@@ -1102,9 +1183,13 @@ class ZhituFetcher(BaseFetcher):
                 continue
             rows.append(row)
         if dropped:
-            logger.warning(f"[ZhituFetcher] tick_trades {code} {trade_date}: dropped {dropped} malformed rows")
+            logger.warning(
+                f"[ZhituFetcher] tick_trades {code} {trade_date}: dropped {dropped} malformed rows"
+            )
         if data and not rows:
-            raise DataFetchError(f"Zhitu tick trades for {code} {trade_date}: no valid rows in payload")
+            raise DataFetchError(
+                f"Zhitu tick trades for {code} {trade_date}: no valid rows in payload"
+            )
         rows.sort(key=lambda r: r["time"])
         return rows
 

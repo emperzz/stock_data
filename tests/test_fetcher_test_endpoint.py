@@ -2,9 +2,13 @@
 
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from stock_data.explorer.routes import _json_safe
 from stock_data.server import app
 
 
@@ -17,6 +21,12 @@ def client():
 
 def _post(client, body: dict):
     return client.post("/control/fetcher-test", json=body)
+
+
+def test_dataframe_probe_can_be_rendered_by_a_strict_json_response():
+    frame = pd.DataFrame([{"date": pd.Timestamp("2026-12-11"), "change_pct": float("nan")}])
+    response = JSONResponse(jsonable_encoder(_json_safe(frame)))
+    assert response.body == b'[{"date":"2026-12-11T00:00:00","change_pct":null}]'
 
 
 def test_happy_path_returns_ok_true(client):

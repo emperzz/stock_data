@@ -540,6 +540,85 @@ GET /api/v1/indices
 
 ---
 
+### Shanghai and Shenzhen Listed ETFs
+
+The ETF catalog supplies the listing exchange and validates ETF codes for the quote
+and K-line endpoints. Both accept six digits (`510500`, `159957`) or an exchange
+alias such as `510500.SH`, `SH510500`, or `159957.SZ`. An explicit exchange must
+match the directory. Responses use the six-digit code.
+
+#### ETF catalog
+
+```http
+GET /api/v1/etfs
+```
+
+The response contains the selected provider's directory sorted by code and exchange.
+When a code is absent from that directory, quote and K-line requests also check an
+available backup directory. This example shows two entries.
+
+```json
+{
+  "source": "zhitu",
+  "etfs": [
+    {"code": "159957", "name": "创业板ETF华夏", "exchange": "SZ"},
+    {"code": "510500", "name": "中证500ETF南方", "exchange": "SH"}
+  ]
+}
+```
+
+#### ETF quote
+
+```http
+GET /api/v1/etfs/510500.SH/quote
+```
+
+Returns the latest available trading snapshot using the [quote fields](#get-realtime-quote),
+with the ETF name from the catalog and the snapshot provider in `source`. Volume is
+in ETF shares (`volume_unit: "share"`) and `amount` is in CNY. Percentages are
+in percentage points, so `-1.0152` represents `-1.0152%`. Missing fields
+are `null`. This includes stock valuation fields and a Zhitu turnover rate of
+zero when the same snapshot reports positive trading volume or amount.
+
+Zhitu and fuyao serve the catalog and quote independently, in configured priority
+order. Snapshot timestamps are checked against Shanghai trading hours. An older
+snapshot triggers fallback, and the latest valid snapshot is still returned when
+no provider has a fresher one. A valid ETF with no available quote returns `404 not_found`
+when the providers confirm the absence of a quote. An upstream failure with no
+usable fallback returns `503 data_unavailable`.
+
+#### ETF daily K-line
+
+```http
+GET /api/v1/etfs/159957.SZ/kline?start_date=2026-12-10&end_date=2026-12-11
+```
+
+Use inclusive Shanghai dates in `YYYY-MM-DD` format. `start_date` is
+required and `end_date` defaults to the current date in Shanghai. The supported
+values are `period=daily` and `adjust=qfq` (both defaults). The response uses the
+[historical K-line fields](#get-historical-k-line-data) with `adjust: "qfq"`,
+`period: "daily"`, and `frequency: "d"` on each bar.
+
+fuyao supplies forward-adjusted OHLC and up to about five years of history.
+The API returns available bars within the requested dates in ascending order.
+The bars use the provider's historical series, including today's bar when it is
+available there. `amount` and `change_pct` are `null` when the corresponding
+historical fields are unavailable. A confirmed empty window returns `200` with
+`data: []` and `source: "fuyao"`. The manager routes this request only to
+providers with a confirmed forward-adjusted ETF daily series.
+
+Malformed codes, codes absent from the catalog, wrong exchanges, and invalid
+date ranges return `400`. Omitting `start_date` or requesting an unsupported
+`period` or `adjust` returns `422`. Unavailable catalog or historical data
+providers return `503 data_unavailable`. The ETF caches preserve source
+attribution and are isolated from the stock and index caches.
+
+[Zhitu fund market API](https://www.zhituapi.cn/fundmarketapi.html),
+[fuyao ticker directory](https://fuyao.aicubes.cn/docs/api-reference/ticker-list/),
+[fuyao fund market API](https://fuyao.aicubes.cn/docs/api-reference/fund-market/)
+
+---
+
 ### List All Stocks (with local cache)
 
 ```bash

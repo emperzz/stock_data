@@ -36,6 +36,25 @@ from stock_data.api.cache import (
 )
 
 
+def test_cache_endpoint_can_read_an_entry_at_its_expiration_boundary(monkeypatch):
+    from cachetools import TTLCache
+
+    from stock_data.api import cache as cache_mod
+
+    # The entry is valid for the first read of the clock and expires on the next read.
+    times = iter([0.0, 0.999, 1.001, 1.002, 1.003])
+    values = TTLCache(maxsize=1, ttl=1, timer=lambda: next(times))
+    values["quote"] = "cached"
+    monkeypatch.setattr(cache_mod, "_ENABLE_CACHE", True)
+
+    @cache_mod.cache_endpoint(values, lambda: "quote", "expiry-test")
+    def handler():
+        return "refetched"
+
+    assert handler() == "cached"
+    assert handler() == "refetched"
+
+
 class TestCacheEndpointRespectsDisable:
     """cache_endpoint wrapper must honor the global ENABLE_API_CACHE switch.
 

@@ -7,6 +7,7 @@ Avoids repeated upstream API calls for identical requests within a short window.
 import logging
 import os
 from collections.abc import Callable
+from threading import Lock
 
 from cachetools import TTLCache
 
@@ -24,6 +25,8 @@ from ..data_provider.market_quotes import (
 )
 
 logger = logging.getLogger(__name__)
+_CACHE_LOCK = Lock()
+_CACHE_MISS = object()
 
 _TTL_QUOTE = int(os.getenv("CACHE_TTL_QUOTE", 60))
 _TTL_HISTORY_DAILY = int(os.getenv("CACHE_TTL_HISTORY_DAILY", 300))
@@ -40,6 +43,9 @@ _history_cache_m: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HISTORY_MONTHLY)
 
 QUOTE_CACHE: TTLCache = TTLCache(maxsize=1024, ttl=_TTL_QUOTE)
 INDEX_QUOTE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_INDEX_QUOTE)
+ETF_CATALOG_CACHE: TTLCache = TTLCache(maxsize=3, ttl=300)
+ETF_QUOTE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_QUOTE)
+ETF_KLINE_CACHE: TTLCache = TTLCache(maxsize=512, ttl=_TTL_HISTORY_DAILY)
 _stock_intraday_cache: TTLCache = TTLCache(maxsize=512, ttl=_TTL_STOCK_INTRADAY)
 
 # /api/v1/stocks caches (Task 2 — see docs/superpowers/plans/2026-07-29-stocks-list-include-quote.md)
@@ -330,17 +336,26 @@ def cached_lookup(cache: TTLCache, key: str, hit_label: str) -> object | None:
     """
     if not _ENABLE_CACHE:
         return None
-    if key in cache:
-        logger.info(f"[APICache] {hit_label} hit: {key}")
-        return cache[key]
-    return None
+    value = _read_cache(cache, key, hit_label)
+    return None if value is _CACHE_MISS else value
 
 
-def cached_store(cache: TTLCache, key: str, value: object) -> None:
+def _read_cache(cache: TTLCache, key: str | None, hit_label: str) -> object:
+    with _CACHE_LOCK:
+        try:
+            value = cache[key]
+        except KeyError:
+            return _CACHE_MISS
+    logger.info(f"[APICache] {hit_label} hit: {key}")
+    return value
+
+
+def cached_store(cache: TTLCache, key: str | None, value: object) -> None:
     """Store a value in the cache when caching is enabled."""
     if not _ENABLE_CACHE:
         return
-    cache[key] = value
+    with _CACHE_LOCK:
+        cache[key] = value
 
 
 def cache_endpoint(
@@ -393,11 +408,11 @@ def cache_endpoint(
                 return func(*args, **kwargs)
             selected_cache = cache(*args, **kwargs) if callable(cache) else cache
             cache_key = key_builder(*args, **kwargs)
-            if cache_key in selected_cache:
-                logger.info(f"[APICache] {hit_label} hit: {cache_key}")
-                return selected_cache[cache_key]
+            cached = _read_cache(selected_cache, cache_key, hit_label)
+            if cached is not _CACHE_MISS:
+                return cached
             result = func(*args, **kwargs)
-            selected_cache[cache_key] = result
+            cached_store(selected_cache, cache_key, result)
             return result
 
         return wrapper

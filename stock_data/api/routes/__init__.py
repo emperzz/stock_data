@@ -43,6 +43,7 @@ from . import (
     boards,  # noqa: F401
     calendar,  # noqa: F401
     data,  # noqa: F401
+    etfs,  # noqa: F401
     indices,  # noqa: F401
     stocks,  # noqa: F401
 )

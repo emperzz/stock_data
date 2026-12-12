@@ -301,6 +301,24 @@ class StockHistoryResponse(BaseModel):
     )
 
 
+class EtfCatalogEntry(BaseModel):
+    code: str = Field(description="Six-digit ETF code")
+    name: str = Field(description="ETF name from the catalog")
+    exchange: Literal["SH", "SZ"] = Field(description="Listing exchange")
+
+
+class EtfCatalogResponse(BaseModel):
+    etfs: list[EtfCatalogEntry] = Field(description="Shanghai and Shenzhen listed ETFs")
+    source: str = Field(description="Source of the ETF catalog")
+
+
+class EtfHistoryResponse(StockHistoryResponse):
+    """Forward-adjusted ETF daily bars."""
+
+    period: Literal["daily"] = "daily"
+    adjust: Literal["qfq"] = "qfq"
+
+
 class ErrorResponse(BaseModel):
     """Error response."""
 

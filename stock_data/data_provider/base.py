@@ -212,6 +212,9 @@ class DataCapability(Flag):
     FUYAO_BOARD_CATALOG = auto()
     FUYAO_BOARD_CONSTITUENTS = auto()
     FUYAO_STOCK_MEMBERSHIPS = auto()
+    ETF_LIST = auto()
+    ETF_REALTIME_QUOTE = auto()
+    ETF_KLINE = auto()
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -269,6 +272,9 @@ CAPABILITY_TO_METHOD: dict[DataCapability, str] = {
     DataCapability.FUYAO_BOARD_CATALOG: "get_fuyao_board_catalog",
     DataCapability.FUYAO_BOARD_CONSTITUENTS: "get_fuyao_board_constituents",
     DataCapability.FUYAO_STOCK_MEMBERSHIPS: "get_fuyao_stock_memberships",
+    DataCapability.ETF_LIST: "get_all_etfs",
+    DataCapability.ETF_REALTIME_QUOTE: "get_etf_quote",
+    DataCapability.ETF_KLINE: "get_etf_kline",
 }
 
 

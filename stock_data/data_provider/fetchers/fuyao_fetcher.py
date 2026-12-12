@@ -21,6 +21,9 @@ and a ten-year request window. Standard A-share indices support unadjusted daily
 bars within the last five Shanghai calendar years. Stock snapshots paginate the
 code table when no symbol is supplied. A page timestamp describes readiness, and
 individual quotes can lack a price or other fields.
+Exchange-traded ETF prices use /api/fund/market with one exchange-qualified
+thscode. ETF history provides forward-adjusted daily prices within five
+Shanghai calendar years. Its adjust field is null in the upstream envelope.
 Adjustment factors include cash, combined stock dividends and capital transfers,
 and rights issues. They can include dates before the distribution is effective.
 """
@@ -36,6 +39,7 @@ import requests
 from ..base import STANDARD_COLUMNS, BaseFetcher, DataCapability, DataFetchError
 from ..core.types import RealtimeSource, UnifiedRealtimeQuote, safe_float, safe_int
 from ..persistence import board, trade_calendar
+from ..utils.etf_symbols import etf_catalog_entry, parse_etf_symbol
 from ..utils.market_time import A_SHARE_AUCTION_OPEN, SHANGHAI_TZ, shanghai_today
 from ..utils.normalize import code_to_exchange, normalize_stock_code
 from ..utils.url_helpers import source_domain
@@ -46,6 +50,7 @@ _FLASH_URL = "https://fuyao.aicubes.cn/api/news/flash/list"
 _NOTICE_URL = "https://fuyao.aicubes.cn/api/news/notice/list"
 _INDEX_URL = "https://fuyao.aicubes.cn/api/a-share-index"
 _STOCK_PRICES_URL = "https://fuyao.aicubes.cn/api/a-share/prices"
+_FUND_MARKET_URL = "https://fuyao.aicubes.cn/api/fund/market"
 _SNAPSHOT_PAGE_SIZE = 1000
 _KLINE_INTERVALS = {"d": "1d", "w": "1w", "m": "1mo"}
 _KLINE_ADJUSTMENTS = {"": "none", "qfq": "forward", "hfq": "backward"}
@@ -61,6 +66,7 @@ _LIMIT_POOL_PAGE_SIZE = 200
 _CALENDAR_URL = "https://fuyao.aicubes.cn/api/a-share/calendar/trading-days"
 _TICKER_LIST_URL = "https://fuyao.aicubes.cn/api/meta/tickers/list"
 _TICKER_PAGE_SIZE = 10000
+_ETF_TICKER_PAGE_SIZE = 1000
 _A_SHARE_EXCHANGES = {"SH", "SZ", "BJ"}
 # The historical series includes closures up to 20 days between sessions.
 _MAX_CALENDAR_GAP = timedelta(days=21)
@@ -139,6 +145,15 @@ def _ticker_date(value: object) -> date | None:
     raise DataFetchError("fuyao returned an invalid ticker lifecycle date")
 
 
+def _ticker_is_active(item: dict, today: date) -> bool:
+    listed = _ticker_date(item.get("list_date"))
+    end = _ticker_date(item.get("end_date"))
+    last_trade = _ticker_date(item.get("last_trade_date"))
+    return (listed is None or listed <= today) and all(
+        day is None or day >= today for day in (last_trade, end)
+    )
+
+
 def _a_share_ticker(item: object, today: date) -> tuple[dict, bool]:
     if not isinstance(item, dict) or item.get("asset_type") != "a-share":
         raise DataFetchError("fuyao returned a non-A-share ticker in the A-share list")
@@ -159,13 +174,9 @@ def _a_share_ticker(item: object, today: date) -> tuple[dict, bool]:
     ):
         raise DataFetchError("fuyao returned an inconsistent A-share ticker identity")
 
-    listed = _ticker_date(item.get("list_date"))
-    end = _ticker_date(item.get("end_date"))
-    last_trade = _ticker_date(item.get("last_trade_date"))
-    inactive = (listed is not None and listed > today) or any(
-        day is not None and day < today for day in (end, last_trade)
+    return {"code": code, "name": name.strip(), "exchange": exchange}, _ticker_is_active(
+        item, today
     )
-    return {"code": code, "name": name.strip(), "exchange": exchange}, not inactive
 
 
 def _limit_time(value: object) -> str | None:
@@ -446,6 +457,13 @@ def _index_price_symbol(code: str) -> str:
     return f"{ticker}.{exchange.upper()}"
 
 
+def _etf_thscode(symbol: str) -> str:
+    code, exchange = parse_etf_symbol(symbol)
+    if exchange is None:
+        raise ValueError("ETF symbol must include its catalog exchange, e.g. 510500.SH")
+    return f"{code}.{exchange}"
+
+
 def _snapshot_quote(
     item: object, thscode: str, *, asset: str = "stock"
 ) -> UnifiedRealtimeQuote | None:
@@ -454,7 +472,7 @@ def _snapshot_quote(
     if (
         not isinstance(item, dict)
         or item.get("thscode") != thscode
-        or (asset == "stock" and item.get("ticker") != code)
+        or (asset in ("stock", "etf") and item.get("ticker") != code)
         or "last_price" not in item
     ):
         raise DataFetchError("fuyao returned an invalid quote identity or record")
@@ -557,6 +575,9 @@ class FuyaoFetcher(BaseFetcher):
         | DataCapability.INDEX_REALTIME_QUOTE
         | DataCapability.DRAGON_TIGER
         | DataCapability.DIVIDEND
+        | DataCapability.ETF_LIST
+        | DataCapability.ETF_REALTIME_QUOTE
+        | DataCapability.ETF_KLINE
     )
 
     def __init__(self) -> None:
@@ -594,8 +615,10 @@ class FuyaoFetcher(BaseFetcher):
         params: dict,
         label: str,
         *,
+        timeout: int = 10,
         empty_on_unknown_thscode: bool = False,
         empty_business_responses: tuple[tuple[int, str], ...] = (),
+        empty_business_codes: tuple[int, ...] = (),
     ):
         if not self.is_available():
             raise DataFetchError("FUYAO_TOKEN is not set")
@@ -604,7 +627,7 @@ class FuyaoFetcher(BaseFetcher):
                 url,
                 params=params,
                 headers={"X-api-key": self._token},
-                timeout=10,
+                timeout=timeout,
                 allow_redirects=False,
             )
         except requests.Timeout:
@@ -629,7 +652,10 @@ class FuyaoFetcher(BaseFetcher):
         ):
             return {"item": []}
         if code != 0:
-            if (code, payload.get("message")) in empty_business_responses:
+            if (
+                code in empty_business_codes
+                or (code, payload.get("message")) in empty_business_responses
+            ):
                 return _NO_COVERAGE
             raise DataFetchError(f"fuyao {label} business code {code}")
 
@@ -738,6 +764,117 @@ class FuyaoFetcher(BaseFetcher):
 
     def get_index_realtime_quote(self, index_code: str) -> UnifiedRealtimeQuote | None:
         return self._single_snapshot(_index_price_symbol(index_code), asset="index")
+
+    def get_all_etfs(self) -> list[dict]:
+        """Read the complete ETF catalog via the asset-filtered ticker list."""
+        entries = []
+        seen = set()
+        overlap = None
+        today = date.fromisoformat(shanghai_today())
+        while True:
+            items = self._items_data(
+                _TICKER_LIST_URL,
+                {
+                    "asset_type": "fund-etf",
+                    "limit": _ETF_TICKER_PAGE_SIZE,
+                    "offset": max(0, len(seen) - 1),
+                },
+                "ETF ticker list",
+            )["item"]
+            if len(items) > _ETF_TICKER_PAGE_SIZE:
+                raise DataFetchError("fuyao returned an invalid ETF ticker page")
+            if overlap is not None and (not items or items[0] != overlap):
+                raise DataFetchError("fuyao ETF ticker pages do not join at the requested offset")
+            for item in items[1 if overlap is not None else 0 :]:
+                if not isinstance(item, dict) or item.get("asset_type") != "fund-etf":
+                    raise DataFetchError("fuyao returned a non-ETF ticker in the ETF catalog")
+                entry = etf_catalog_entry(
+                    item.get("thscode"), item.get("name"), item.get("exchange")
+                )
+                key = (entry["code"], entry["exchange"])
+                if (
+                    item.get("ticker") != entry["code"]
+                    or code_to_exchange(entry["code"]) is not None
+                    or key in seen
+                ):
+                    raise DataFetchError("fuyao returned an inconsistent or repeated ETF ticker")
+                seen.add(key)
+                if _ticker_is_active(item, today):
+                    entries.append(entry)
+            if len(items) < _ETF_TICKER_PAGE_SIZE:
+                break
+            overlap = items[-1]
+        return entries
+
+    def _fund_market_data(self, path: str, params: dict) -> dict | None:
+        if not self.is_enabled():
+            raise DataFetchError(f"fuyao disabled by {self.enabled_env_var()}=false")
+        data = self._request(
+            f"{_FUND_MARKET_URL}/{path}",
+            params,
+            f"ETF {path}",
+            timeout=20 if path == "historical" else 10,
+            empty_business_codes=(3002,),
+        )
+        if data is _NO_COVERAGE:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+            raise DataFetchError(f"fuyao ETF {path} returned invalid data")
+        return data
+
+    def get_etf_quote(self, symbol: str) -> UnifiedRealtimeQuote | None:
+        """Read the latest snapshot for one exchange-qualified ETF symbol."""
+        thscode = _etf_thscode(symbol)
+        data = self._fund_market_data("snapshot", {"thscode": thscode})
+        if data is None or not data["item"]:
+            return None
+        if len(data["item"]) != 1:
+            raise DataFetchError("fuyao returned more than one ETF quote")
+        item = data["item"][0]
+        quote = _snapshot_quote(item, thscode, asset="etf")
+        if quote is not None:
+            quote.amplitude = safe_float(item.get("price_amplitude_ratio_pct"))
+            quote.turnover_rate = safe_float(item.get("turnover_ratio_pct"))
+            quote.as_of = _market_datetime(data.get("timestamp"))
+        return quote
+
+    def get_etf_kline(self, symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+        """Read the intersection of the requested dates and fuyao's five-year coverage."""
+        thscode = _etf_thscode(symbol)
+        today = date.fromisoformat(shanghai_today())
+        start = max(date.fromisoformat(start_date), _years_after(today, -5))
+        end = min(date.fromisoformat(end_date), today)
+        if start > end:
+            return pd.DataFrame(columns=STANDARD_COLUMNS)
+        # The timestamp for the inclusive end of the anniversary date would
+        # exceed the five-year request limit measured from the start timestamp.
+        anniversary = _years_after(start, 5)
+        windows = [(start, end)]
+        if end >= anniversary:
+            windows = [(start, anniversary - timedelta(days=1)), (anniversary, end)]
+        bars = {}
+        for first, last in windows:
+            data = self._fund_market_data(
+                "historical",
+                {
+                    "thscode": thscode,
+                    "interval": "1d",
+                    "start": _shanghai_midnight_ms(first),
+                    "end": _shanghai_midnight_ms(last + timedelta(days=1)) - 1,
+                },
+            )
+            if data is None:
+                continue
+            if (
+                data.get("thscode") != thscode
+                or data.get("interval") != "1d"
+                or data.get("adjust") is not None
+            ):
+                raise DataFetchError("fuyao returned mismatched ETF historical data")
+            bars.update(_price_bars(data["item"], first, last))
+        frame = self._normalize_data(pd.DataFrame(bars[key] for key in sorted(bars)), thscode)
+        frame["date"] = pd.to_datetime(frame["date"])
+        return frame
 
     def get_realtime_quotes(self, market: str = "csi") -> list[UnifiedRealtimeQuote]:
         """Return priced quotes only after validating the entire paged universe."""

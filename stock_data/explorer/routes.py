@@ -38,7 +38,7 @@ def _json_safe(value):
     import pandas as pd
 
     if isinstance(value, pd.DataFrame):
-        return value.to_dict(orient="records")
+        return value.astype(object).where(value.notna(), None).to_dict(orient="records")
     if hasattr(value, "to_dict"):
         try:
             return value.to_dict()
